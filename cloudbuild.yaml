@@ -1,0 +1,50 @@
+# Build, test and deploy to Cloud Run (London). Run by a Cloud Build trigger on the protected branch.
+# Substitutions are set on the trigger. No secret values appear here: runtime secrets come from Secret Manager.
+substitutions:
+  _REGION: europe-west2
+  _SERVICE: vtechuk
+  _REPO: vtechuk
+  _SQL_INSTANCE: vtechuk-db
+  _FIREBASE_API_KEY: ""
+  _FIREBASE_AUTH_DOMAIN: ""
+  _FIREBASE_PROJECT_ID: ""
+  _IDENTITY_TENANT_ID: ""
+options:
+  logging: CLOUD_LOGGING_ONLY
+steps:
+  - id: image
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --build-arg=NEXT_PUBLIC_FIREBASE_API_KEY=${_FIREBASE_API_KEY}
+      - --build-arg=NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=${_FIREBASE_AUTH_DOMAIN}
+      - --build-arg=NEXT_PUBLIC_FIREBASE_PROJECT_ID=${_FIREBASE_PROJECT_ID}
+      - --build-arg=NEXT_PUBLIC_IDENTITY_TENANT_ID=${_IDENTITY_TENANT_ID}
+      - -t
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:${COMMIT_SHA}
+      - .
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args: [push, "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:${COMMIT_SHA}"]
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_SERVICE}
+      - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:${COMMIT_SHA}
+      - --region=${_REGION}
+      - --platform=managed
+      - --service-account=vtechuk-web@${PROJECT_ID}.iam.gserviceaccount.com
+      - --add-cloudsql-instances=${PROJECT_ID}:${_REGION}:${_SQL_INSTANCE}
+      - --set-env-vars=AUTH_MODE=identity-platform,GCP_PROJECT_ID=${PROJECT_ID}
+      - --set-secrets=DATABASE_URL=vtechuk-database-url:latest,CRON_SECRET=vtechuk-cron-secret:latest
+      - --min-instances=1
+      - --max-instances=20
+      - --concurrency=80
+      - --cpu-boost
+      - --execution-environment=gen2
+      - --allow-unauthenticated
+images:
+  - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:${COMMIT_SHA}
