@@ -1,0 +1,370 @@
+/*
+ * Vardren design tokens
+ * ---------------------------------------------------------------
+ * Layer 1: primitives (raw palette from the Vardren brand spec).
+ * Layer 2: semantic tokens (what components use). Three appearances: light (default), dark, and control (the always-dark control-room theme).
+ * Layer 3: scale tokens (control heights, density, elevation, z-index, motion) shared by every appearance.
+ * Components must only reference semantic tokens.
+ */
+
+:root {
+  /* ---- Primitives: brand (Kyle's palette, December 2026) ---- */
+  --vardren-yellow: #faf101;   /* Electric Yellow: primary brand colour, backgrounds. Never text on white. */
+  --vardren-black: #000000;    /* Pure Black: buttons, headings, icons */
+  --vardren-white: #ffffff;    /* Pure White: main surfaces, navigation */
+  --vardren-grey: #e4e4e4;     /* Light Grey: inactive elements, borders. Never text. */
+  --vardren-success: #16a34a;
+  --vardren-warning: #d97706;
+  --vardren-critical: #dc2626;
+
+  /* ---- Primitives: feature-card pastels ---- */
+  --pastel-lavender: #b8bcea;  /* Workforce management */
+  --pastel-peach: #fbdfb7;     /* Incident management */
+  --pastel-mint: #cef0e4;      /* Human resources */
+  --pastel-ice: #c2edf1;       /* Scheduling and rostering */
+  --pastel-lilac: #ebdcf3;     /* Secondary surfaces; Theo */
+
+  /* Older names, kept so nothing breaks: they now point at the new palette. */
+  --vardren-midnight-navy: var(--vardren-black);
+  --vardren-deep-navy: var(--vardren-black);
+  --vardren-signal-blue: var(--vardren-black);
+  --vardren-electric-blue: var(--pastel-lavender);
+  --vardren-light-blue: var(--pastel-lavender);
+  --vardren-cloud-grey: var(--vardren-grey);
+  --vardren-border-grey: var(--vardren-grey);
+  --vardren-slate: #5f5f5f;
+  --pastel-blush: var(--pastel-lilac);
+  --pastel-sky: var(--pastel-ice);
+  --pastel-butter: var(--vardren-yellow);
+
+  /* Module colours: each application is recognisable by one colour. */
+  --module-dashboard: var(--vardren-yellow);
+  --module-workforce: var(--pastel-lavender);
+  --module-incidents: var(--pastel-peach);
+  --module-hr: var(--pastel-mint);
+  --module-scheduling: var(--pastel-ice);
+  --module-theo: var(--pastel-lilac);
+  --module-command: var(--vardren-black);
+
+  /* ---- Primitives: supporting ramps (derived, used sparingly) ---- */
+  --navy-950: #080f1f;
+  --navy-900: #101d32;
+  --navy-850: #14233b;
+  --navy-800: #1a2b46;
+  --navy-700: #243856;
+  --navy-600: #33496b;
+  --slate-50: #f8fafc;
+  --slate-100: #f1f5f9;
+  --slate-200: #e2e8f0;
+  --slate-300: #cbd5e1;
+  --slate-400: #94a3b8;
+  --slate-500: #64748b;
+  --slate-600: #475569;
+  --slate-700: #334155;
+  --blue-50: #eff6ff;
+  --blue-100: #dbeafe;
+  --blue-700: #4f48c4;
+  --blue-800: #1e40af;
+  --blue-300: #93c5fd;
+  --green-50: #f0fdf4;
+  --green-700: #15803d;
+  --green-800: #166534;
+  --green-400: #4ade80;
+  --amber-50: #fffbeb;
+  --amber-700: #b45309;
+  --amber-800: #92400e;
+  --amber-400: #fbbf24;
+  --red-50: #fef2f2;
+  --red-700: #b91c1c;
+  --red-800: #991b1b;
+  --red-400: #f87171;
+
+  /* ---- Radii: soft. Cards and tiles use lg/xl, shift tiles md, controls and rails are pills. ---- */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-xl: 24px;
+  --radius-2xl: 30px;
+
+  /* ---- Touch targets ---- */
+  --target-min: 44px;   /* minimum interactive size on touch devices */
+  --target-comfortable: 48px; /* primary mobile actions, gloved/rugged use */
+
+  /* ---- Motion: minimal and purposeful ---- */
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* ---- Brand gradient: retired. Kept as a flat yellow so older references render in the new palette. ---- */
+  --brand-gradient: linear-gradient(135deg, var(--vardren-yellow), var(--vardren-yellow));
+
+  /* ---- Scale tokens (appearance independent) ---- */
+  --control-h-xs: 1.5rem;     /* 24 compact chips, table inline controls */
+  --control-h-sm: 2rem;       /* 32 dense desktop controls */
+  --control-h-md: 2.25rem;    /* 36 default desktop control */
+  --control-h-lg: 2.75rem;    /* 44 touch minimum */
+  --control-h-xl: 3rem;       /* 48 primary mobile actions */
+  --row-h-compact: 2rem;      /* table row: dense desktop and control room */
+  --row-h-default: 2.5rem;    /* table row: default */
+  --row-h-comfortable: 3rem;  /* table row: touch and tablet */
+  --header-h: 3rem;           /* global application header */
+  --rail-w: 3.5rem;           /* collapsed application rail */
+  --sidebar-w: 14rem;         /* contextual module sidebar */
+  --detail-panel-w: 24rem;    /* contextual detail panel */
+  --bottom-nav-h: 3.75rem;    /* officer bottom navigation, before safe-area inset */
+  --z-sticky: 10;
+  --z-nav: 20;
+  --z-dropdown: 40;
+  --z-drawer: 50;
+  --z-dialog: 60;
+  --z-toast: 70;
+  --z-critical: 90;           /* persistent critical alerts sit above everything except the lock screen */
+  --duration-slow: 280ms;
+}
+
+/* ===== Semantic tokens: LIGHT (default) — white surfaces, black type and buttons, yellow as the brand colour ===== */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  --background: #f4f4f4;
+  --surface: #ffffff;
+  --surface-sunken: #f4f4f4;
+  --surface-raised: #ffffff;
+  --surface-hover: #f0f0f0;
+  --overlay: rgb(0 0 0 / 0.45);
+
+  --text-primary: #000000;
+  --text-secondary: #2e2e2e;
+  --text-muted: #5f5f5f;
+  --text-disabled: #9a9a9a;
+  --text-inverse: #ffffff;
+  --text-link: #000000;
+
+  --border: #e4e4e4;
+  --border-strong: #c9c9c9;
+  --border-focus: #000000;
+
+  --brand: #000000;
+  --brand-accent: #faf101;
+
+  --primary: #000000;
+  --primary-hover: #262626;
+  --primary-foreground: #ffffff;
+  --primary-subtle: #ebdcf3;
+  --primary-subtle-foreground: #000000;
+
+  --info: #0369a1;
+  --info-subtle: #e6f7f9;
+
+  --neutral-subtle: #f0f0f0;
+  --neutral-subtle-foreground: #2e2e2e;
+
+  --success: #15803d;
+  --success-text: var(--green-700);
+  --success-subtle: var(--green-50);
+  --success-subtle-foreground: var(--green-800);
+
+  --warning: #b45309;
+  --warning-text: var(--amber-700);
+  --warning-subtle: var(--amber-50);
+  --warning-subtle-foreground: var(--amber-800);
+
+  /* Critical: reserved for emergencies, critical alerts, destructive actions */
+  --critical: #d92d20;
+  --critical-hover: #b42318;
+  --critical-text: #b42318;
+  --critical-subtle: #fef3f2;
+  --critical-subtle-foreground: #912018;
+
+  --nav: #ffffff;
+  --nav-foreground: #000000;
+  --nav-muted: #5f5f5f;
+  --nav-hover: #f0f0f0;
+  --nav-active: #000000;
+  --nav-border: #e4e4e4;
+
+  /* Buttons are black with white text. Yellow is a background colour that always carries black text. */
+  --action: #000000;
+  --action-hover: #262626;
+  --action-foreground: #ffffff;
+  --action-subtle: #faf101;
+  --action-text: #000000;
+
+  /* Navigation: white, with the current item as a black pill. */
+  --rail: #ffffff;
+  --rail-foreground: #000000;
+  --rail-muted: #5f5f5f;
+  --rail-hover: #f0f0f0;
+
+  /* Feature-card colours. Every fill carries black text. Names are historical: amber is the yellow, sky the ice blue, blush the lilac. */
+  --tint-amber: #faf101;  --tint-amber-ink: #000000;
+  --tint-mint: #cef0e4;   --tint-mint-ink: #000000;
+  --tint-peach: #fbdfb7;  --tint-peach-ink: #000000;
+  --tint-lavender: #b8bcea; --tint-lavender-ink: #000000;
+  --tint-sky: #c2edf1;    --tint-sky-ink: #000000;
+  --tint-blush: #ebdcf3;  --tint-blush-ink: #000000;
+
+  --shadow-xs: 0 1px 2px rgb(0 0 0 / 0.04), 0 10px 30px -18px rgb(0 0 0 / 0.18);
+  --shadow-overlay: 0 30px 80px -30px rgb(0 0 0 / 0.35), 0 0 0 1px rgb(0 0 0 / 0.06);
+  --glow: none;
+  --panel-border: #e4e4e4;
+  --wash-1: var(--pastel-lilac);
+  --wash-2: var(--pastel-peach);
+  --wash-3: var(--pastel-mint);
+  --wash-4: var(--pastel-ice);
+
+  --chart-1: #000000;
+  --chart-2: #7a80d4;
+  --chart-3: #d9a24c;
+  --chart-4: #3f9e7c;
+  --chart-5: #8a8a8a;
+}
+
+
+/*
+ * ===== Semantic tokens: DARK =====
+ * Designed, not inverted: surfaces step up in lightness with elevation, accents move to the lighter brand lavender
+ * (the signal violet fails contrast on near-black), status colours use lighter text tints on deep tinted fills,
+ * and filled critical buttons keep a darker red so white text stays at AA.
+ * tests/design-tokens.test.mjs checks the contrast of the key pairs in every appearance.
+ */
+[data-theme="dark"],
+[data-theme="control"] {
+  color-scheme: dark;
+
+  --background: #000000;
+  --surface: #111111;
+  --surface-sunken: #0a0a0a;
+  --surface-raised: #1a1a1a;
+  --surface-hover: #242424;
+  --overlay: rgb(0 0 0 / 0.7);
+
+  --text-primary: #ffffff;
+  --text-secondary: #d6d6d6;
+  --text-muted: #a8a8a8;
+  --text-disabled: #6b6b6b;
+  --text-inverse: #000000;
+  --text-link: #faf101;
+
+  --border: rgb(255 255 255 / 0.12);
+  --border-strong: rgb(255 255 255 / 0.26);
+  --border-focus: #faf101;
+
+  --brand: #ffffff;
+  --brand-accent: #faf101;
+
+  --primary: #ffffff;
+  --primary-hover: #e4e4e4;
+  --primary-foreground: #000000;
+  --primary-subtle: #2a2430;
+  --primary-subtle-foreground: #ebdcf3;
+
+  --info: #7cd3dd;
+  --info-subtle: #0f2629;
+
+  --neutral-subtle: #242424;
+  --neutral-subtle-foreground: #d6d6d6;
+
+  --success: #22a55a;
+  --success-text: #4ade80;
+  --success-subtle: #0f2a1b;
+  --success-subtle-foreground: #86efac;
+
+  --warning: #d97706;
+  --warning-text: #fbbf24;
+  --warning-subtle: #2c2410;
+  --warning-subtle-foreground: #fcd34d;
+
+  --critical: #dc2626;
+  --critical-hover: #ef4444;
+  --critical-text: #fca5a5;
+  --critical-subtle: #2f1414;
+  --critical-subtle-foreground: #fecaca;
+
+  --nav: #111111;
+  --nav-foreground: #ffffff;
+  --nav-muted: #a8a8a8;
+  --nav-hover: #242424;
+  --nav-active: #faf101;
+  --nav-border: rgb(255 255 255 / 0.1);
+
+  /* In the dark the yellow takes over as the button colour, with black text. */
+  --action: #faf101;
+  --action-hover: #fff75a;
+  --action-foreground: #000000;
+  --action-subtle: #2b2900;
+  --action-text: #faf101;
+
+  --rail: #111111;
+  --rail-foreground: #ffffff;
+  --rail-muted: #a8a8a8;
+  --rail-hover: #242424;
+
+  /* The pastels stay as they are, with black text: feature cards read the same in both appearances. */
+  --tint-amber: #faf101;  --tint-amber-ink: #000000;
+  --tint-mint: #cef0e4;   --tint-mint-ink: #000000;
+  --tint-peach: #fbdfb7;  --tint-peach-ink: #000000;
+  --tint-lavender: #b8bcea; --tint-lavender-ink: #000000;
+  --tint-sky: #c2edf1;    --tint-sky-ink: #000000;
+  --tint-blush: #ebdcf3;  --tint-blush-ink: #000000;
+
+  --shadow-xs: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 18px 44px -28px rgb(0 0 0 / 0.9);
+  --shadow-overlay: 0 40px 90px -40px rgb(0 0 0 / 0.95), 0 0 0 1px rgb(255 255 255 / 0.12);
+  --glow: none;
+  --panel-border: rgb(255 255 255 / 0.08);
+  --wash-1: #17131a;
+  --wash-2: #1a150d;
+  --wash-3: #0d1714;
+  --wash-4: #0c1617;
+
+  --chart-1: #faf101;
+  --chart-2: #b8bcea;
+  --chart-3: #fbdfb7;
+  --chart-4: #cef0e4;
+  --chart-5: #a8a8a8;
+}
+
+/*
+ * ===== CONTROL: the control-room appearance (always dark) =====
+ * Deeper background to cut glare in a dim room, brighter and more saturated status colours that stay legible at distance,
+ * stronger borders. Used for /command only; it is not a user preference.
+ */
+[data-theme="control"] {
+  --background: #08080a;
+  --surface: #101014;
+  --surface-sunken: #050507;
+  --surface-raised: #17171c;
+  --surface-hover: #202027;
+
+  --text-primary: #ffffff;
+  --text-secondary: #dcdce6;
+  --text-muted: #b4b4c2;
+
+  --border: rgb(255 255 255 / 0.14);
+  --border-strong: rgb(255 255 255 / 0.3);
+
+  --success: #1f9d55;
+  --success-text: #4ee08f;
+  --success-subtle: #0c2a19;
+  --success-subtle-foreground: #9cf0bf;
+
+  --warning-text: #ffc233;
+  --warning-subtle: #33260a;
+  --warning-subtle-foreground: #ffd966;
+
+  --critical: #e11d0e;
+  --critical-hover: #f43a2c;
+  --critical-text: #ff8a80;
+  --critical-subtle: #3a1411;
+  --critical-subtle-foreground: #ffc4be;
+
+  --nav: #050505;
+  --nav-hover: #17171c;
+  --rail: #0a0a0a;
+  --rail-hover: #1c1c1c;
+  --wash-1: #0e0d20;
+  --wash-2: #170d10;
+  --wash-3: #0a1612;
+  --wash-4: #0b141d;
+}
