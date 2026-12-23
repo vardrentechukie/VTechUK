@@ -46,7 +46,13 @@ TOKEN="$(gcloud auth print-access-token)"
 identity() { curl -sS --fail-with-body "$@" -H "Authorization: Bearer $TOKEN" -H "x-goog-user-project: $P" -H "content-type: application/json"; }
 CONFIG="$(identity "https://identitytoolkit.googleapis.com/admin/v2/projects/$P/config")"
 read -r KEY DOMAIN < <(node -e 'const c=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log((c.client?.apiKey||"none")+" "+(c.client?.firebaseSubdomain||process.argv[1])+".firebaseapp.com")' "$P" <<<"$CONFIG")
-[ "$KEY" != none ] || { echo "Identity Platform has no web API key yet. Open it in the console, then run this again."; exit 1; }
+if [ "$KEY" = none ]; then
+  # A public key that can only be used for signing in.
+  g services enable apikeys.googleapis.com
+  find_key() { g services api-keys list --filter='displayName=vtechuk-web' --format='value(name)' | head -1; }
+  [ -n "$(find_key)" ] || g services api-keys create --display-name=vtechuk-web --api-target=service=identitytoolkit.googleapis.com --api-target=service=securetoken.googleapis.com >/dev/null
+  KEY="$(g services api-keys get-key-string "$(find_key)" --format='value(keyString)')"
+fi
 g builds submit --config=cloudbuild.yaml --substitutions="_REGION=$R,_PUBLIC_URL=$PUBLIC_URL,_PLATFORM_URL=$PLATFORM_URL,_FIREBASE_WEB_API_KEY=$KEY,_FIREBASE_AUTH_DOMAIN=$DOMAIN,_EMAIL_FROM=${EMAIL_FROM:-Vardren <not-set@example.com>},_VAPID_PUBLIC_KEY=$(g secrets versions access latest --secret=vtechuk-vapid-public)"
 
 echo "9. First platform administrator and the scheduled jobs"
@@ -58,7 +64,10 @@ grep -q localId <<<"$FOUND" || identity -X POST "https://identitytoolkit.googlea
 identity -X POST "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode" -d "{\"requestType\":\"PASSWORD_RESET\",\"email\":\"$FIRST_PLATFORM_ADMIN\",\"targetProjectId\":\"$P\"}" >/dev/null
 
 echo; echo "Checking"
-for u in "$PUBLIC_URL" "$PLATFORM_URL"; do printf '%s ' "$u"; curl -sS -o /dev/null -w '%{http_code}\n' "$u/api/health"; done
+for u in "$PUBLIC_URL" "$PLATFORM_URL"; do
+  code="$(curl -sS -o /dev/null -w '%{http_code}' "$u/api/health" || true)"
+  case "$code" in 200) echo "$u is working" ;; 403) echo "$u is refusing visitors. Your organisation's policy probably stops public websites. Nothing else is wrong." ;; *) echo "$u answered $code" ;; esac
+done
 echo "Vardren:  $PUBLIC_URL"; echo "Platform: $PLATFORM_URL"
 echo "Google has emailed $FIRST_PLATFORM_ADMIN a link to choose a password for the platform console."
 [ "$(g secrets versions access latest --secret=vtechuk-resend-key)" != not-set ] || echo "Email is not set up: add your Resend key as a new version of the secret vtechuk-resend-key, then run this again with EMAIL_FROM set."

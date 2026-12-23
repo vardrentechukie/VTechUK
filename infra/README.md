@@ -14,6 +14,14 @@ infra/go-live.sh vardren-tech-uk-518501                        # looks, changes 
 SIZE=starter infra/go-live.sh vardren-tech-uk-518501 create    # or SIZE=full
 ```
 
+To use a new project instead, with the same organisation and billing account as an existing one:
+
+```
+SIZE=starter infra/new-project.sh vardren-tech-uk-518501
+```
+
+`vardren-tech-uk-518501` already runs an older service, `vardren-web`, so the live system goes in its own project.
+
 The rest of this section is the same work step by step.
 
 ## Step by step
