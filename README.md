@@ -11,7 +11,7 @@ Design and decisions: [docs/design/system-design.md](docs/design/system-design.m
 | Field app | Shifts, lone-worker clock, assistance button, incidents and other reports with photos, patrol checkpoints with codes, tasks, briefings, messages, leave and expenses, documents to sign, pay statements. Works without signal and sends when it returns. |
 | Control room | Missed check-ins, requests for help and critical incidents first; countdowns; ownership; control log; handover. Updates by itself. |
 | Records | Eleven types, second-person review, locking, amendments with reasons, full history, restricted medical and intelligence records. |
-| People and compliance | Rota with licence, leave, overlap and rest checks; hours approval; registers for licences, training, right to work, leave, onboarding, equipment, keys, property, clients, contracts and more; daily expiry checks. |
+| People and compliance | Rota with licence, leave, overlap and rest checks; hours approval; registers for licences, training, right to work, leave, onboarding, equipment, keys, property, clients, contracts and more; daily expiry checks; screening gaps; leaver list. |
 | Evidence and documents | Fingerprinted on the device, checked on arrival, custody history, integrity checks. Document versions, approval and signatures. External links need a second person and expire. |
 | Payroll | Gross pay from approved hours, two-person approval, export for the payroll provider. It does not calculate tax. |
 | Reports | By site and period, frozen client reports, spreadsheet exports. |

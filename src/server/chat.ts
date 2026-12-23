@@ -29,6 +29,19 @@ export const readChannel = (p: Principal, id: string) => inTenant(p, async ({ db
   await db.query("insert into channel_reads (organisation_id, channel_id, person_id) values ($1, $2, $3) on conflict (channel_id, person_id) do update set read_at = now()", [p.organisationId, id, p.id]);
   return rows.reverse();
 });
+/** For announcements: everyone it reaches, and whether they have opened it since the latest one was posted. */
+export const announcementReaders = (p: Principal, id: string) => inTenant(p, async ({ db }) => {
+  const c = await load(db, p, id);
+  if (c.kind !== "announcement" || p.role === "officer") return null;
+  const rows = (await db.query("select x.display_name as name, coalesce(r.read_at >= l.at, false) or l.author = x.id as read from people x cross join (select created_at as at, author_id as author from messages where channel_id = $1 order by created_at desc limit 1) l left join channel_reads r on r.channel_id = $1 and r.person_id = x.id where x.active and ($2::uuid is null or x.role = 'administrator' or $2 = any(x.site_ids)) order by 2, 1", [id, c.site_id])).rows as { name: string; read: boolean }[];
+  return rows.length ? rows : null;
+});
+/** One message this person can read, to start a record from. */
+export const messageFor = (p: Principal, id: string) => inTenant(p, async ({ db }) => {
+  const m = (await db.query("select m.body, m.created_at, m.channel_id, a.display_name as author from messages m join people a on a.id = m.author_id where m.id = $1", [id])).rows[0] as { body: string; created_at: Date; channel_id: string; author: string } | undefined;
+  if (!m) throw notFoundError("That message");
+  return { ...m, siteId: (await load(db, p, m.channel_id)).site_id };
+});
 /** People you can message: anyone who shares a site with you, and administrators. */
 export const contacts = (p: Principal) => inTenant(p, async ({ db }) => (await db.query("select id, display_name as name, role from people where active and id <> $1 and ($2 or role = 'administrator' or site_ids && $3::uuid[]) order by display_name", [p.id, p.role !== "officer", p.siteIds])).rows as { id: string; name: string; role: string }[]);
 

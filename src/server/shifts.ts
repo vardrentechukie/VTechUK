@@ -1,17 +1,19 @@
 import "server-only";
+import { randomInt, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { addDays, fromLondon, localParts } from "@/domain/time";
 import { averagingWeeks, weekHours, workingTimeConflicts, type Worked } from "@/domain/working-time";
-import { timeConflicts } from "@/domain/shift-eligibility";
+import { availabilityConflicts, timeConflicts } from "@/domain/shift-eligibility";
+import { createRecord } from "./records";
 import { acceptedTime } from "@/domain/record-input";
 import { action, inTenant, writeAudit } from "./action";
 import { HttpError, notFoundError, refuse } from "./errors";
 import { notify, peopleCovering } from "./notify";
 import { need, type Principal } from "./principal";
 
-export type ShiftRow = { id: string; site_id: string; site_name: string; person_id: string; person_name: string; starts_at: Date; ends_at: Date; break_minutes: number; overtime: boolean; status: string; started_at: Date | null; finished_at: Date | null; worked_minutes: number | null };
-const select = `select h.*, s.name as site_name, p.display_name as person_name from shifts h join sites s on s.id = h.site_id join people p on p.id = h.person_id`;
+export type ShiftRow = { id: string; site_id: string; site_name: string; person_id: string; person_name: string; starts_at: Date; ends_at: Date; break_minutes: number; overtime: boolean; status: string; started_at: Date | null; finished_at: Date | null; worked_minutes: number | null; /** Metres from the site when they booked on. Null if the phone did not say. */ start_distance: number | null; radius_metres: number };
+const select = `select h.*, s.name as site_name, s.radius_metres, p.display_name as person_name from shifts h join sites s on s.id = h.site_id join people p on p.id = h.person_id`;
 
 export async function findShifts(db: PoolClient, p: Principal, f: { from: Date; to: Date; mine?: boolean; statuses?: string[] }): Promise<ShiftRow[]> {
   const mine = f.mine || !(p.can("workforce.manage") || p.can("live.read"));
@@ -34,7 +36,7 @@ async function eligibility(db: PoolClient, p: Principal, c: Candidate): Promise<
   const shape = (w: Worked) => ({ date: localParts(w.start).date, start: localParts(w.start).time, end: localParts(w.end).time, breakMinutes: w.breakMinutes });
   out.push(...timeConflicts(shape(c), others.map(shape), { minRestHours: 11, weeklyHoursLimit: Infinity }));
   const day = localParts(c.start).date, last = localParts(c.end).date, opens = addDays(last, -7 * averagingWeeks(permanentPresence));
-  const items = (await db.query("select kind, title, status, data, site_id, to_char(expires_on, 'YYYY-MM-DD') as expires from items where person_id = $1 and kind in ('leave', 'absence', 'licence', 'right-to-work', 'induction', 'restriction', 'screening')", [c.personId])).rows as { kind: string; title: string; status: string; data: Record<string, string | number>; site_id: string | null; expires: string | null }[];
+  const items = (await db.query("select kind, title, status, data, site_id, to_char(expires_on, 'YYYY-MM-DD') as expires from items where person_id = $1 and kind in ('leave', 'absence', 'licence', 'right-to-work', 'induction', 'restriction', 'screening', 'availability')", [c.personId])).rows as { kind: string; title: string; status: string; data: Record<string, string | number | string[]>; site_id: string | null; expires: string | null }[];
   const of = (kind: string) => items.filter((i) => i.kind === kind), covers = (i: { status: string; expires: string | null }) => i.status === "valid" && (!i.expires || i.expires >= last);
   const site = (await db.query("select licence_type, induction_required from sites where id = $1", [c.siteId])).rows[0];
   const person = (await db.query("select opted_out_on from people where id = $1", [c.personId])).rows[0];
@@ -45,6 +47,8 @@ async function eligibility(db: PoolClient, p: Principal, c: Candidate): Promise<
   if (p.has("people")) {
     if (leave.some((l) => String(l.data.startDate) <= last && String(l.data.endDate) >= day)) stop("They have approved leave on that day.");
     if (of("absence").some((a) => a.status === "active" && a.data.absenceType === "Sickness" && String(a.data.startDate) <= last && (!a.data.endDate || String(a.data.endDate) >= day))) stop("They are recorded as off sick.");
+    const free = of("availability").filter((a) => a.status === "active" && (a.data.days || a.data.earliest || a.data.latest)).map((a) => ({ days: a.data.days, earliest: a.data.earliest, latest: a.data.latest, from: a.data.fromDate, until: a.data.untilDate }));
+    out.push(...availabilityConflicts(shape(c), free));
     if (of("restriction").some((r) => r.status === "active" && (!r.site_id || r.site_id === c.siteId) && (!r.expires || r.expires >= day))) stop("They have a restriction on working at that site.");
   }
   if (p.has("compliance")) {
@@ -86,7 +90,7 @@ const create = action(z.object({ siteId: z.uuid(), personId: z.uuid(), date: z.i
     const accepted = await clearToWork(db, p, { personId: i.personId, siteId: i.siteId, start: starts, end: ends, breakMinutes: i.breakMinutes }, i.acceptWarnings);
     const { rows } = await db.query("insert into shifts (organisation_id, site_id, person_id, starts_at, ends_at, break_minutes, overtime) values ($1, $2, $3, $4, $5, $6, $7) returning id", [p.organisationId, i.siteId, i.personId, starts, ends, i.breakMinutes, i.overtime]);
     await audit("shift.created", { type: "shift", id: rows[0].id }, { warningsAccepted: accepted });
-    await notify(db, p.organisationId, [i.personId], { title: "You have a new shift", href: "/field/shifts" });
+    await notify(db, p.organisationId, [i.personId], { title: "You have a new shift", href: "/field/shifts", now: starts.getTime() - Date.now() < 12 * 3_600_000 });
     return { id: rows[0].id };
   });
 
@@ -96,7 +100,7 @@ async function load(db: PoolClient, p: Principal, id: string) {
   return row;
 }
 const timed = z.object({ id: z.uuid(), at: z.iso.datetime().optional() });
-const start = action(timed, async ({ p, db, audit }, { id, at }) => {
+const start = action(timed.extend({ /** Metres from the site, worked out on the phone. */ distance: z.number().int().min(0).max(20_100_000).nullish() }), async ({ p, db, audit }, { id, at, distance }) => {
   const s = await load(db, p, id);
   if (s.person_id !== p.id) throw refuse("Only the person on the shift can start it");
   if (s.status === "on") return;
@@ -108,8 +112,8 @@ const start = action(timed, async ({ p, db, audit }, { id, at }) => {
   const unsigned = await unsignedBeforeBooking(db, p, s.site_id);
   if (unsigned.length && Date.now() - when.getTime() < 120_000) throw new HttpError(409, `Read and sign "${unsigned[0].title}" before you start.`, { code: "sign-first" });
   if (unsigned.length) await audit("shift.started_unsigned", { type: "shift", id }, { documents: unsigned.map((d) => d.title) });
-  await db.query("update shifts set status = 'on', started_at = $2 where id = $1", [id, when]);
-  await audit("shift.started", { type: "shift", id }, { at: when });
+  await db.query("update shifts set status = 'on', started_at = $2, start_distance = $3 where id = $1", [id, when, distance ?? null]);
+  await audit("shift.started", { type: "shift", id }, { at: when, ...(distance != null && { metresFromSite: distance }) });
 });
 const finish = action(timed, async ({ p, db, audit }, { id, at }) => {
   const s = await load(db, p, id);
@@ -139,7 +143,7 @@ const cancel = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id 
   if (s.status !== "scheduled") throw new HttpError(409, "Only a shift that has not started can be cancelled");
   await db.query("update shifts set status = 'cancelled' where id = $1", [id]);
   await audit("shift.cancelled", { type: "shift", id });
-  await notify(db, p.organisationId, [s.person_id], { title: "One of your shifts was cancelled", href: "/field/shifts" });
+  await notify(db, p.organisationId, [s.person_id], { title: "One of your shifts was cancelled", href: "/field/shifts", now: s.starts_at.getTime() - Date.now() < 12 * 3_600_000 });
 });
 
 /** Gives a shift to someone else: the old one is cancelled and the new one goes through every check. */
@@ -152,8 +156,8 @@ const cover = action(z.object({ id: z.uuid(), personId: z.uuid(), acceptWarnings
   await db.query("update shifts set status = 'cancelled' where id = $1", [i.id]);
   const { rows } = await db.query("insert into shifts (organisation_id, site_id, person_id, starts_at, ends_at, break_minutes, overtime) values ($1, $2, $3, $4, $5, $6, $7) returning id", [p.organisationId, s.site_id, i.personId, s.starts_at, s.ends_at, s.break_minutes, s.overtime]);
   await audit("shift.covered", { type: "shift", id: rows[0].id }, { from: s.person_id, to: i.personId, replaces: i.id, warningsAccepted: accepted });
-  await notify(db, p.organisationId, [i.personId], { title: "You have a new shift", href: "/field/shifts" });
-  await notify(db, p.organisationId, [s.person_id], { title: "One of your shifts was given to someone else", href: "/field/shifts" });
+  await notify(db, p.organisationId, [i.personId], { title: "You have a new shift", href: "/field/shifts", now: s.starts_at.getTime() - Date.now() < 12 * 3_600_000 });
+  await notify(db, p.organisationId, [s.person_id], { title: "One of your shifts was given to someone else", href: "/field/shifts", now: s.starts_at.getTime() - Date.now() < 12 * 3_600_000 });
   return { id: rows[0].id };
 });
 /** Everyone assigned to the site, best placed first: clear to work, then with warnings, then blocked with the reason. */
@@ -182,18 +186,35 @@ export const readiness = (p: Principal) => inTenant(p, async ({ db }): Promise<R
     from shifts h join people x on x.id = h.person_id join sites s on s.id = h.site_id where h.starts_at < $2 and h.ends_at > $1 and h.status not in ('cancelled', 'missed') and h.site_id = any($4::uuid[]) order by s.name, x.display_name`, [fromLondon(day, "00:00"), fromLondon(addDays(day, 1), "00:00"), day, p.siteIds])).rows;
 });
 
-const scan = action(z.object({ id: z.uuid(), checkpointId: z.uuid(), code: z.string().trim().max(200).default(""), at: z.iso.datetime().optional() }), async ({ p, db }, i) => {
+const scan = action(z.object({ id: z.uuid(), checkpointId: z.uuid(), code: z.string().trim().max(200).default(""), method: z.enum(["tap", "typed", "qr", "nfc"]).default("tap"), answers: z.array(z.object({ q: z.string().max(300), yes: z.boolean() })).max(10).default([]), note: z.string().trim().max(1000).default(""), at: z.iso.datetime().optional() }), async (ctx, i) => {
+  const { p, db } = ctx;
   if ((await db.query("select 1 from patrol_scans where id = $1", [i.id])).rowCount) return;
-  const c = (await db.query("select site_id, data from items where id = $1 and kind = 'checkpoint' and status = 'active'", [i.checkpointId])).rows[0];
+  const c = (await db.query("select title, site_id, data from items where id = $1 and kind = 'checkpoint' and status = 'active'", [i.checkpointId])).rows[0];
   if (!c || !p.siteIds.includes(c.site_id)) throw notFoundError("That checkpoint");
   if (c.data.code && String(c.data.code).trim().toLowerCase() !== i.code.toLowerCase()) throw new HttpError(409, "That code does not match this checkpoint");
-  await db.query("insert into patrol_scans (id, organisation_id, checkpoint_id, site_id, person_id, scanned_at) values ($1, $2, $3, $4, $5, $6)", [i.id, p.organisationId, i.checkpointId, c.site_id, p.id, acceptedTime(i.at, new Date())]);
+  await db.query("insert into patrol_scans (id, organisation_id, checkpoint_id, site_id, person_id, scanned_at, answers, method) values ($1, $2, $3, $4, $5, $6, $7, $8)", [i.id, p.organisationId, i.checkpointId, c.site_id, p.id, acceptedTime(i.at, new Date()), JSON.stringify(i.answers), i.method]);
+  const wrong = i.answers.filter((a) => !a.yes);
+  if (wrong.length) { await createRecord(ctx, { id: randomUUID(), type: "form_submission", siteId: c.site_id, title: `Problem at ${c.title}`.slice(0, 160), body: [...wrong.map((a) => `${a.q} No.`), i.note].filter(Boolean).join("\n"), occurredAt: i.at }); await notify(db, p.organisationId, (await peopleCovering(db, c.site_id, ["supervisor"])).filter((x) => x !== p.id), { title: "A patrol found a problem", body: c.title, href: "/office/records?type=form_submission" }); }
 });
-export const shiftActions = { "shift.create": create, "shift.start": start, "shift.finish": finish, "shift.approve": approve, "shift.cancel": cancel, "shift.cover": cover, "patrol.scan": scan };
+/** Gives every checkpoint at the person's sites that has no code a random one, ready to print. */
+const codes = action(z.object({}), async ({ p, db, audit }) => {
+  need(p, "ops.manage");
+  const letters = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", bare = (await db.query("select id from items where kind = 'checkpoint' and status = 'active' and coalesce(data->>'code', '') = '' and site_id = any($1::uuid[]) for update", [p.siteIds])).rows;
+  for (const c of bare) {
+    const code = Array.from({ length: 8 }, () => letters[randomInt(letters.length)]).join("");
+    await db.query("update items set data = data || jsonb_build_object('code', $2::text), version = version + 1, updated_at = now() where id = $1", [c.id, code]);
+    await db.query("insert into item_versions (organisation_id, item_id, version, title, data, status, changed_by, reason) select organisation_id, id, version, title, data, status, $2, 'Code made' from items where id = $1", [c.id, p.id]);
+  }
+  await audit("patrol.codes_made", undefined, { checkpoints: bare.length });
+});
+export const checkpointTags = (p: Principal) => inTenant(p, async ({ db }) => { need(p, "ops.manage"); return (await db.query("select i.id, i.title as name, s.name as site, coalesce(i.data->>'code', '') as code from items i join sites s on s.id = i.site_id where i.kind = 'checkpoint' and i.status = 'active' and i.site_id = any($1::uuid[]) order by s.name, (i.data->>'order')::numeric nulls last, i.title", [p.siteIds])).rows as { id: string; name: string; site: string; code: string }[]; });
+/** Where the officer's phone measures its distance from. */
+export const sitePlace = async (db: PoolClient, siteId: string) => (await db.query("select latitude as lat, longitude as lng from sites where id = $1 and latitude is not null and longitude is not null", [siteId])).rows[0] as { lat: number; lng: number } | undefined;
+export const shiftActions = { "patrol.codes": codes, "shift.create": create, "shift.start": start, "shift.finish": finish, "shift.approve": approve, "shift.cancel": cancel, "shift.cover": cover, "patrol.scan": scan };
 
-export type CheckpointRow = { id: string; name: string; site_id: string; site_name: string; needs_code: boolean; last_at: Date | null; last_by: string | null };
+export type CheckpointRow = { id: string; name: string; site_id: string; site_name: string; needs_code: boolean; questions: string | null; last_at: Date | null; last_by: string | null };
 export const listCheckpoints = (p: Principal) => inTenant(p, async ({ db }) =>
-  (await db.query<CheckpointRow>(`select i.id, i.title as name, i.site_id, s.name as site_name, coalesce(i.data->>'code', '') <> '' as needs_code, l.scanned_at as last_at, l.who as last_by
+  (await db.query<CheckpointRow>(`select i.id, i.title as name, i.site_id, s.name as site_name, coalesce(i.data->>'code', '') <> '' as needs_code, i.data->>'questions' as questions, l.scanned_at as last_at, l.who as last_by
     from items i join sites s on s.id = i.site_id
     left join lateral (select c.scanned_at, x.display_name as who from patrol_scans c join people x on x.id = c.person_id where c.checkpoint_id = i.id order by c.scanned_at desc limit 1) l on true
     where i.kind = 'checkpoint' and i.status = 'active' and i.site_id = any($1::uuid[]) order by s.name, (i.data->>'order')::numeric nulls last, i.title`, [p.siteIds])).rows);

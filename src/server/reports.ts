@@ -1,10 +1,13 @@
 import "server-only";
 import type { PoolClient } from "pg";
+import { z } from "zod";
+import { amountForMinutes, poundsToPence } from "@/domain/pay-calc";
 import { typeDef } from "@/domain/record-input";
 import { toCsv } from "@/domain/csv-out";
-import { addDays, fromLondon } from "@/domain/time";
-import { inTenant } from "./action";
-import { HttpError } from "./errors";
+import { addDays, fromLondon, localParts } from "@/domain/time";
+import { action, inTenant } from "./action";
+import { HttpError, notFoundError, refuse } from "./errors";
+import { notify, peopleCovering } from "./notify";
 import { need, type Principal } from "./principal";
 import { visible } from "./records";
 
@@ -40,6 +43,56 @@ export const overview = (p: Principal, from: string, to: string) => inTenant(p, 
   const answer = (await db.query("select avg(extract(epoch from acknowledged_at - created_at))::float as s from records where type = 'assistance_request' and acknowledged_at is not null and created_at >= $1 and created_at < $2 and site_id = any($3::uuid[])", [a, b, p.siteIds])).rows[0];
   return { bySite, byDay, reviewHours: review.h, responseSeconds: answer.s };
 });
+
+export type Delivery = { site: string; siteId: string; client: string; contracted: number; planned: number; delivered: number; filled: number | null; fillTarget: number | null; visits: number; visitTarget: number | null; chargePence: number | null };
+/** What each contract asked for against what was delivered. Contracted hours are counted only for the days the contract was running. */
+export const delivery = (p: Principal, from: string, to: string) => inTenant(p, async ({ db }): Promise<Delivery[]> => {
+  need(p, "clients.manage", "clients");
+  const [a, b] = span(from, to);
+  const contracts = (await db.query("select i.site_id, s.name as site, i.data, to_char(i.expires_on, 'YYYY-MM-DD') as ends from items i join sites s on s.id = i.site_id where i.kind = 'contract' and i.status = 'active' and i.site_id = any($1::uuid[]) order by s.name", [p.siteIds])).rows as { site_id: string; site: string; data: Record<string, string | number>; ends: string | null }[];
+  const out: Delivery[] = [];
+  for (const siteId of new Set(contracts.map((c) => c.site_id))) {
+    const own = contracts.filter((c) => c.site_id === siteId).map((c) => { const first = String(c.data.startsOn) > from ? String(c.data.startsOn) : from, last = c.ends && c.ends < to ? c.ends : to; return { ...c, days: Math.max(0, (Date.parse(last) - Date.parse(first)) / 86_400_000 + 1) }; }).filter((c) => c.days);
+    if (!own.length) continue;
+    const weekly = (key: string) => own.reduce((n, c) => n + (Number(c.data[key] ?? 0) * c.days) / 7, 0), one = own.length === 1 ? own[0].data : null;
+    const w = (await db.query("select coalesce(sum(extract(epoch from ends_at - starts_at) / 60 - break_minutes) filter (where status <> 'cancelled'), 0)::int as planned, coalesce(sum(worked_minutes) filter (where status in ('finished', 'approved', 'paid')), 0)::int as done, count(*) filter (where status in ('on', 'finished', 'approved', 'paid'))::int as filled, count(*) filter (where status <> 'cancelled' and starts_at < now())::int as due from shifts where site_id = $1 and starts_at >= $2 and starts_at < $3", [siteId, a, b])).rows[0];
+    const visits = (await db.query("select count(*)::int as n from patrol_scans where site_id = $1 and scanned_at >= $2 and scanned_at < $3", [siteId, a, b])).rows[0].n;
+    out.push({ site: own[0].site, siteId, client: [...new Set(own.map((c) => String(c.data.client)))].join(", "), contracted: Math.round(weekly("weeklyHours") * 60), planned: w.planned, delivered: w.done, filled: w.due ? Math.floor((Math.min(w.filled, w.due) / w.due) * 1000) / 10 : null, fillTarget: one?.fillTarget ? Number(one.fillTarget) : null, visits, visitTarget: weekly("patrolTarget") ? Math.round(weekly("patrolTarget")) : null, chargePence: one?.chargeRate ? amountForMinutes(w.done, poundsToPence(String(one.chargeRate), "Charge rate")) : null });
+  }
+  return out;
+});
+
+export type Schedule = { id: string; site: string; recipient: string; recipient_email: string; every: string; next_on: string; created_by: string; who: string };
+export const listSchedules = (p: Principal) => inTenant(p, async ({ db }) => { need(p, "reports.read"); return (await db.query<Schedule>("select r.id, s.name as site, r.recipient, r.recipient_email, r.every, to_char(r.next_on, 'YYYY-MM-DD') as next_on, r.created_by, x.display_name as who from report_schedules r join sites s on s.id = r.site_id join people x on x.id = r.created_by where r.active and r.site_id = any($1::uuid[]) order by r.next_on, s.name", [p.siteIds])).rows; });
+const nextAfter = (day: string, every: string) => (every === "week" ? addDays(day, ((8 - new Date(day).getUTCDay()) % 7) || 7) : addDays(`${addDays(`${day.slice(0, 7)}-01`, 32).slice(0, 7)}-01`, 0));
+const schedule = action(z.object({ siteId: z.uuid(), recipient: z.string().trim().min(3, "Say who it is for").max(200), recipientEmail: z.email("Enter their email address").transform((e) => e.toLowerCase()), every: z.enum(["week", "month"]) }), async ({ p, db, audit }, i) => {
+  need(p, "reports.read");
+  if (!p.siteIds.includes(i.siteId)) throw refuse("You are not assigned to that site");
+  const { rows } = await db.query("insert into report_schedules (organisation_id, site_id, recipient, recipient_email, every, next_on, created_by) values ($1, $2, $3, $4, $5, $6, $7) returning id", [p.organisationId, i.siteId, i.recipient, i.recipientEmail, i.every, nextAfter(localParts(new Date()).date, i.every), p.id]);
+  await audit("report.scheduled", { type: "site", id: i.siteId }, { every: i.every, recipient: i.recipientEmail });
+  return { id: rows[0].id };
+});
+const unschedule = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id }) => {
+  need(p, "reports.read");
+  const done = await db.query("update report_schedules set active = false where id = $1 and site_id = any($2::uuid[])", [id, p.siteIds]);
+  if (!done.rowCount) throw notFoundError("That schedule");
+  await audit("report.unscheduled", { type: "report_schedule", id });
+});
+export const reportActions = { "report.schedule": schedule, "report.unschedule": unschedule };
+/** Each morning: prepares the reports that are due and asks for approval. Nothing is ever sent to a client without a person agreeing it. */
+export async function prepareReports(db: PoolClient, org: string, today = localParts(new Date()).date): Promise<number> {
+  const due = (await db.query("select r.*, to_char(r.next_on, 'YYYY-MM-DD') as day, x.active as here from report_schedules r join people x on x.id = r.created_by where r.active and r.next_on <= $1 for update of r", [today])).rows;
+  let made = 0;
+  for (const r of due) {
+    if (!r.here) { await db.query("update report_schedules set active = false where id = $1", [r.id]); await notify(db, org, await peopleCovering(db, null, ["administrator"]), { title: "A client report has stopped: the person who set it up has left", href: "/office/reports" }); continue; }
+    const to = addDays(r.day, -1), from = r.every === "week" ? addDays(r.day, -7) : `${to.slice(0, 7)}-01`, report = await siteReport(db, r.site_id, from, to);
+    await db.query("insert into shares (organisation_id, kind, target_id, label, snapshot, recipient, recipient_email, reason, days, requested_by) values ($1, 'site_report', $2, $3, $4, $5, $6, $7, 14, $8)", [org, r.site_id, `${report.site}: ${from} to ${to}`, JSON.stringify(report), r.recipient, r.recipient_email, `Regular report, every ${r.every}`, r.created_by]);
+    await db.query("update report_schedules set next_on = $2 where id = $1", [r.id, nextAfter(today, r.every)]);
+    await notify(db, org, (await peopleCovering(db, r.site_id, ["administrator", "supervisor"])).filter((x) => x !== r.created_by), { title: "A client report is ready to approve", href: "/office/sharing" });
+    made += 1;
+  }
+  return made;
+}
 
 /** Spreadsheet exports. Each one is recorded, because it takes data out of the platform's control. */
 export const exportCsv = (p: Principal, what: string, from: string, to: string) => inTenant(p, async ({ db, audit }): Promise<string> => {

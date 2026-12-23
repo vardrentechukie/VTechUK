@@ -21,3 +21,8 @@ export function spanText(ms: number): string {
   const m = Math.floor(Math.abs(ms) / 60_000);
   return m < 1 ? "under a minute" : m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}` : `${Math.floor(m / 1440)} day${m < 2880 ? "" : "s"}`;
 }
+/** Between 21:00 and 07:00 in London, the moment the quiet ends. Otherwise null. */
+export function quietUntil(at: Date): Date | null {
+  const { date, time } = localParts(at);
+  return time >= "21:00" ? fromLondon(addDays(date, 1), "07:00") : time < "07:00" ? fromLondon(date, "07:00") : null;
+}

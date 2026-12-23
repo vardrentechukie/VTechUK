@@ -3,8 +3,11 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { discard, flush, queueAction, queueFile, retry, waiting, type Entry } from "@/lib/outbox";
 import { mimeOf } from "@/lib/client";
+import { metresBetween, readTag } from "@/domain/patrol";
 import { spanText, timeText } from "@/domain/time";
+import { grading, statementDeclaration } from "@/domain/grading";
 import { Countdown } from "./form";
+import { Scanner } from "./scanner";
 import { Slide } from "./slide";
 
 const say = (r: Awaited<ReturnType<typeof flush>>, id: string) => {
@@ -53,7 +56,7 @@ type Outcome = ReturnType<typeof say> | null;
 /** Writes a record on the phone, with photos and files, then sends it if it can. The draft survives closing the app. */
 export function EntryForm({ person, type, sites, hint, critical, files: takesFiles, here }: { here: string; person: string; type: string; sites: Site[]; hint: string; critical: boolean; files: boolean }) {
   const store = `vardren.draft.${person}.${type}`;
-  const blank = { siteId: here || (sites.length === 1 ? sites[0].id : ""), title: "", body: "", priority: "normal" };
+  const blank = { siteId: here || (sites.length === 1 ? sites[0].id : ""), title: "", body: "", priority: "normal", source: "", information: "", handling: "", sign: false, signed: "" };
   const [v, setV] = useState(blank);
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
@@ -64,7 +67,7 @@ export function EntryForm({ person, type, sites, hint, critical, files: takesFil
   async function send(e: React.FormEvent) {
     e.preventDefault(); setBusy(true);
     const id = crypto.randomUUID();
-    await queueAction(person, v.title, "record.create", { id, type, ...v, siteId: v.siteId && v.siteId !== "none" ? v.siteId : null, occurredAt: new Date().toISOString() });
+    await queueAction(person, v.title, "record.create", { id, type, title: v.title, body: v.body, priority: v.priority, ...(type === "intelligence" && { grading: { source: v.source, information: v.information, handling: v.handling } }), ...(type === "statement" && v.sign && { declaration: { agree: true, name: v.signed } }), siteId: v.siteId && v.siteId !== "none" ? v.siteId : null, occurredAt: new Date().toISOString() });
     for (const f of files) await queueFile(person, id, f, mimeOf(f));
     localStorage.removeItem(store);
     const result = say(await flush(person), id);
@@ -77,6 +80,8 @@ export function EntryForm({ person, type, sites, hint, critical, files: takesFil
     {sites.length !== 1 && <div className="field"><label htmlFor="site">Site</label><select id="site" className="input" required value={v.siteId} onChange={(e) => set({ siteId: e.target.value })}><option value="" disabled>Choose</option>{sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}<option value="none">Not at a site</option></select></div>}
     <div className="field"><label htmlFor="title">In a few words</label><input id="title" className="input" required minLength={3} maxLength={160} value={v.title} onChange={(e) => set({ title: e.target.value })} autoComplete="off" /></div>
     <div className="field"><label htmlFor="body">Details</label><textarea id="body" className="input" maxLength={20000} value={v.body} onChange={(e) => set({ body: e.target.value })} /></div>
+    {type === "intelligence" && ([["source", "How reliable is the source?"], ["information", "How is it known?"], ["handling", "Who may have it?"]] as const).map(([k, label]) => <div key={k} className="field"><label htmlFor={k}>{label}</label><select id={k} className="input" required value={v[k]} onChange={(e) => set({ [k]: e.target.value })}><option value="" disabled>Choose</option>{grading[k].map(([value, text]) => <option key={value} value={value}>{text}</option>)}</select></div>)}
+    {type === "statement" && <div className="field"><label className="check" style={{ fontWeight: 400 }}><input type="checkbox" checked={v.sign} onChange={(e) => set({ sign: e.target.checked })} /><span>Sign this as a formal witness statement</span></label>{v.sign && <><p className="note small">{statementDeclaration}</p><label htmlFor="signed">Type your full name to sign</label><input id="signed" className="input" required minLength={3} maxLength={120} value={v.signed} onChange={(e) => set({ signed: e.target.value })} autoComplete="off" /><p className="small muted">A signed statement cannot be changed afterwards.</p></>}</div>}
     {critical && <div className="field"><label htmlFor="priority">How serious is it?</label><select id="priority" className="input" value={v.priority} onChange={(e) => set({ priority: e.target.value })}><option value="normal">Routine</option><option value="high">Serious</option><option value="critical">Critical: tell the control room now</option></select></div>}
     {takesFiles && <div className="field"><span className="label">Photos and files</span><input ref={picker} type="file" className="sr" tabIndex={-1} aria-label="Add photos or files" multiple accept="image/*,video/*,audio/*,.pdf" onChange={(e) => { const picked = Array.from(e.target.files ?? []); setFiles((f) => [...f, ...picked]); e.target.value = ""; }} />
       {files.map((f, i) => <div key={i} className="note row between"><span style={{ overflowWrap: "anywhere" }}>{f.name}</span><button type="button" className="link" onClick={() => setFiles((l) => l.filter((_, n) => n !== i))}>Remove</button></div>)}
@@ -141,29 +146,32 @@ export function Assistance({ person, sites, controlPhone }: { person: string; si
   const [seenAt, setSeenAt] = useState("");
   const battery = useRef("");
   const show = () => { setEnd(null); place.current = ""; box.current?.showModal(); void (navigator as { getBattery?: () => Promise<{ level: number }> }).getBattery?.().then((b) => { battery.current = `\nPhone battery: ${Math.round(b.level * 100)}%.`; }, () => undefined); navigator.geolocation?.getCurrentPosition((p) => { place.current = `${p.coords.latitude.toFixed(5)}, ${p.coords.longitude.toFixed(5)} (within ${Math.round(p.coords.accuracy)} m)`; setSeenAt("Your location will be sent."); }, () => setSeenAt("Your location is not available."), { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 }); };
-  async function send() {
-    setBusy(true);
+  const [quiet, setQuiet] = useState(false);
+  async function send(discreet: boolean) {
+    setBusy(true); setQuiet(discreet);
     const id = crypto.randomUUID();
-    await queueAction(person, "Assistance request", "record.create", { id, type: "assistance_request", title: "Officer needs assistance", siteId: site || null, body: (place.current ? `Location: ${place.current}` : "Location not available.") + battery.current, occurredAt: new Date().toISOString() });
+    await queueAction(person, "Assistance request", "record.create", { id, type: "assistance_request", title: "Officer needs assistance", siteId: site || null, body: (place.current ? `Location: ${place.current}` : "Location not available.") + battery.current, discreet, occurredAt: new Date().toISOString() });
     setEnd(say(await flush(person), id)); setBusy(false);
   }
   return <><button type="button" className="btn danger wide-btn" onClick={show}>I need assistance</button>
-    <dialog ref={box} aria-label="Ask for assistance"><div className="stack">{end ? <><h2>{end.state === "sent" ? "The control room has been told" : "This has NOT been sent"}</h2><p>{end.state === "sent" ? "Stay on your radio or phone." : "You have no signal. It will send when you do. Call instead if you can."}</p></> : <><h2>Tell the control room you need help?</h2><p>An alert goes to every controller and supervisor for the site. {seenAt}</p>
+    <dialog ref={box} aria-label="Ask for assistance"><div className="stack">{end ? <><h2>{end.state === "sent" ? "The control room has been told" : "This has NOT been sent"}</h2><p>{end.state === "sent" ? quiet ? "They have been asked not to call or radio you." : "Stay on your radio or phone." : "You have no signal. It will send when you do. Call instead if you can."}</p></> : <><h2>Tell the control room you need help?</h2><p>An alert goes to every controller and supervisor for the site. {seenAt}</p>
       {sites.length > 1 && <div className="field"><label htmlFor="hsite">Site</label><select id="hsite" className="input" value={site} onChange={(e) => setSite(e.target.value)}>{sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>}
-      <button className="btn danger" disabled={busy} onClick={send}>{busy ? "Sending…" : "Yes, send for help"}</button></>}
+      <button className="btn danger" disabled={busy} onClick={() => send(false)}>{busy ? "Sending…" : "Yes, send for help"}</button><button className="btn quiet" disabled={busy} onClick={() => send(true)}>Send quietly: do not call or radio me</button></>}
       <p>In danger now? <a className="strong" href="tel:999">Call 999</a>.{controlPhone && <> Control room: <a className="strong" href={`tel:${controlPhone}`}>{controlPhone}</a>.</>}</p>
       <button className="btn quiet" onClick={() => box.current?.close()}>{end ? "Close" : "Cancel"}</button></div></dialog></>;
 }
 
 /** Book on and off. The time recorded is when it was tapped, even if it sends later. */
-export function BookOn({ person, shift, quiet }: { person: string; shift: { id: string; status: string }; quiet?: boolean }) {
+export function BookOn({ person, shift, quiet, place }: { person: string; shift: { id: string; status: string }; quiet?: boolean; /** The site. The phone works out how far away it is and sends only that. */ place?: { lat: number; lng: number } }) {
   const router = useRouter();
   const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const starting = shift.status !== "on";
   async function go() {
     setBusy(true);
-    await queueAction(person, starting ? "Started shift" : "Finished shift", starting ? "shift.start" : "shift.finish", { id: shift.id, at: new Date().toISOString() });
+    const at = new Date().toISOString();
+    const distance = starting && place ? await new Promise<number | null>((done) => { if (!navigator.geolocation) return done(null); setTimeout(() => done(null), 9000); navigator.geolocation.getCurrentPosition((g) => done(metresBetween({ lat: g.coords.latitude, lng: g.coords.longitude }, place)), () => done(null), { enableHighAccuracy: true, timeout: 8000, maximumAge: 60_000 }); }) : null;
+    await queueAction(person, starting ? "Started shift" : "Finished shift", starting ? "shift.start" : "shift.finish", { id: shift.id, at, ...(starting && { distance }) });
     const r = say(await flush(person), shift.id);
     setBusy(false);
     if (r.state === "sent") return router.refresh();
@@ -171,25 +179,50 @@ export function BookOn({ person, shift, quiet }: { person: string; shift: { id: 
     if (r.state === "refused") for (const e of await waiting(person)) if (e.problem && e.action?.input.id === shift.id) await discard(e.key!);
   }
   const off = busy || note?.bad === false;
-  return <>{quiet ? <button className="btn quiet" disabled={off} onClick={go}>Finish shift</button> : <Slide key={shift.status} label={starting ? "Slide to start shift" : "Slide to finish shift"} disabled={off} onDone={go} />}{note && <p className="strong" role="status">{note.text}</p>}</>;
+  return <>{quiet ? <button className="btn quiet" disabled={off} onClick={go}>Finish shift</button> : <Slide key={shift.status} label={starting ? "Slide to start shift" : "Slide to finish shift"} disabled={off} onDone={go} />}{starting && place && <p className="small">Your distance from the site is recorded when you start. Your location is not.</p>}{note && <p className="strong" role="status">{note.text}</p>}</>;
 }
 
-type Point = { id: string; name: string; site: string; needsCode: boolean; lastAt: string | null; lastBy: string | null };
+type Point = { id: string; name: string; site: string; needsCode: boolean; questions: string[]; lastAt: string | null; lastBy: string | null };
+type Method = "tap" | "typed" | "qr" | "nfc";
+type Tag = { scan(options: { signal: AbortSignal }): Promise<void>; onreading: ((e: { message: { records: { recordType: string; data?: DataView; encoding?: string }[] } }) => void) | null };
 export function Patrol({ person, points }: { person: string; points: Point[] }) {
   const router = useRouter();
   const [done, setDone] = useState<Record<string, string>>({});
   const [open, setOpen] = useState("");
+  const [asking, setAsking] = useState<{ point: Point; code: string; method: Method } | null>(null);
+  const [answers, setAnswers] = useState<Record<number, boolean>>({});
+  const [camera, setCamera] = useState(false);
+  const [said, setSaid] = useState("");
   const [now, setNow] = useState(0);
-  useEffect(() => { const look = () => setNow(Date.now()); const f = setTimeout(look, 0); const t = setInterval(look, 30_000); return () => { clearTimeout(f); clearInterval(t); }; }, []);
-  async function visit(p: Point, code: string) {
+  const [nfc, setNfc] = useState(false);
+  useEffect(() => { const look = () => setNow(Date.now()); const f = setTimeout(() => { look(); setNfc("NDEFReader" in window); }, 0); const t = setInterval(look, 30_000); return () => { clearTimeout(f); clearInterval(t); }; }, []);
+  async function visit(p: Point, code: string, method: Method, given: { q: string; yes: boolean }[] = [], note = "") {
     const id = crypto.randomUUID();
-    await queueAction(person, `Checkpoint: ${p.name}`, "patrol.scan", { id, checkpointId: p.id, code, at: new Date().toISOString() });
+    await queueAction(person, `Checkpoint: ${p.name}`, "patrol.scan", { id, checkpointId: p.id, code, method, answers: given, note, at: new Date().toISOString() });
     const r = say(await flush(person), id);
-    setDone((d) => ({ ...d, [p.id]: r.state === "sent" ? "Recorded" : r.state === "kept" ? "Saved on this phone" : r.why }));
+    setDone((d) => ({ ...d, [p.id]: r.state === "sent" ? (given.some((a) => !a.yes) ? "Recorded, and your supervisor has been told" : "Recorded") : r.state === "kept" ? "Saved on this phone" : r.why }));
     if (r.state === "refused") { for (const e of await waiting(person)) if (e.problem && e.action?.input.id === id) await discard(e.key!); } else setOpen("");
     if (r.state === "sent") router.refresh();
   }
-  return <ul className="panel flush list">{points.map((p) => <li key={p.id} style={{ display: "grid", gap: 10 }}><div className="row between" style={{ flexWrap: "nowrap" }}><div><strong>{p.name}</strong><div className="small muted">{p.site}. {p.lastAt ? `Last visited ${now ? `${spanText(now - Date.parse(p.lastAt))} ago` : ""}` : "Not visited yet"}</div></div><button className="btn small" onClick={() => (p.needsCode ? setOpen(open === p.id ? "" : p.id) : visit(p, ""))}>{p.needsCode ? "Enter code" : "I am here"}</button></div>
-    {open === p.id && <form className="row" onSubmit={(e) => { e.preventDefault(); void visit(p, String(new FormData(e.currentTarget).get("code"))); }}><input className="input" style={{ flex: 1, width: "auto" }} name="code" aria-label={`Code at ${p.name}`} placeholder="Code at the checkpoint" required autoFocus autoComplete="off" autoCapitalize="characters" /><button className="btn">Record</button></form>}
-    {done[p.id] && <p className="small strong" role="status">{done[p.id]}</p>}</li>)}</ul>;
+  /** Asks this checkpoint's questions first, if it has any. */
+  const arrive = (point: Point, code: string, method: Method) => { setSaid(""); if (!point.questions.length) return void visit(point, code, method); setAnswers({}); setAsking({ point, code, method }); };
+  const read = (text: string, method: Method) => { setCamera(false); const tag = readTag(text), point = tag && points.find((p) => p.id === tag.id); if (point) arrive(point, tag.code, method); else setSaid("That code is not one of your checkpoints."); };
+  async function tap() {
+    const Reader = (window as unknown as { NDEFReader: new () => Tag }).NDEFReader, stop = new AbortController(), reader = new Reader();
+    reader.onreading = (e) => { const r = e.message.records.find((x) => x.recordType === "text"); if (r?.data) { stop.abort(); read(new TextDecoder(r.encoding).decode(r.data), "nfc"); } };
+    try { await reader.scan({ signal: stop.signal }); setSaid("Hold your phone against the tag."); } catch { setSaid("Your phone could not read tags. Scan the printed code instead."); }
+  }
+  if (asking) return <form className="panel form" onSubmit={(e) => { e.preventDefault(); const { point, code, method } = asking, note = String(new FormData(e.currentTarget).get("note") ?? ""); void visit(point, code, method, point.questions.map((q, i) => ({ q, yes: answers[i] })), note); setAsking(null); }}>
+    <h2>{asking.point.name}</h2>{asking.point.questions.map((q, i) => <fieldset key={i} className="field" style={{ border: 0, padding: 0, margin: 0 }}><legend className="label">{q}</legend><div className="row">{[true, false].map((yes) => <label key={String(yes)} className="check"><input type="radio" name={`q${i}`} required checked={answers[i] === yes} onChange={() => setAnswers((a) => ({ ...a, [i]: yes }))} /><span>{yes ? "Yes" : "No"}</span></label>)}</div></fieldset>)}
+    {Object.values(answers).includes(false) && <div className="field"><label htmlFor="pnote">What is wrong?</label><textarea id="pnote" name="note" className="input" required maxLength={1000} /></div>}
+    <div className="row"><button className="btn">Record</button><button type="button" className="btn quiet" onClick={() => setAsking(null)}>Cancel</button></div></form>;
+  return <>{points.some((p) => p.needsCode) && (camera ? <Scanner onText={(t) => read(t, "qr")} onClose={() => setCamera(false)} /> : <div className="row"><button className="btn" onClick={() => { setSaid(""); setCamera(true); }}>Scan a code</button>{nfc && <button className="btn quiet" onClick={tap}>Tap a tag</button>}</div>)}{said && <p className="strong" role="status">{said}</p>}
+    <ul className="panel flush list">{points.map((p) => <li key={p.id} style={{ display: "grid", gap: 10 }}><div className="row between" style={{ flexWrap: "nowrap" }}><div><strong>{p.name}</strong><div className="small muted">{p.site}. {p.lastAt ? `Last visited ${now ? `${spanText(now - Date.parse(p.lastAt))} ago` : ""}` : "Not visited yet"}</div></div><button className="btn small" onClick={() => (p.needsCode ? setOpen(open === p.id ? "" : p.id) : arrive(p, "", "tap"))}>{p.needsCode ? "Enter code" : "I am here"}</button></div>
+    {open === p.id && <form className="row" onSubmit={(e) => { e.preventDefault(); arrive(p, String(new FormData(e.currentTarget).get("code")), "typed"); }}><input className="input" style={{ flex: 1, width: "auto" }} name="code" aria-label={`Code at ${p.name}`} placeholder="Code at the checkpoint" required autoFocus autoComplete="off" autoCapitalize="characters" /><button className="btn">Record</button></form>}
+    {done[p.id] && <p className="small strong" role="status">{done[p.id]}</p>}</li>)}</ul></>;
+}
+/** Told once for each version of a briefing. */
+export function ReadBriefing({ person, id, title }: { person: string; id: string; title: string }) {
+  const router = useRouter(), [said, setSaid] = useState("");
+  return said ? <p className="small strong" role="status">{said}</p> : <button type="button" className="btn small" onClick={async () => { await queueAction(person, `Read: ${title}`, "briefing.read", { id }); const r = say(await flush(person), id); setSaid(r.state === "sent" ? "Thank you" : r.why); if (r.state === "sent") router.refresh(); }}>I have read this</button>;
 }

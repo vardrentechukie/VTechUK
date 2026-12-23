@@ -1,7 +1,8 @@
 import "server-only";
 import type { PoolClient } from "pg";
+import { quietUntil } from "@/domain/time";
 
-export type Note = { title: string; body?: string; href: string; urgent?: boolean };
+export type Note = { title: string; body?: string; href: string; urgent?: boolean; /** Send the phone alert at once even at night, without the email that urgent ones get. */ now?: boolean };
 
 /**
  * Puts a notification in each person's list. Urgent ones are also queued as email and push. Those leave the platform, so they carry only the
@@ -12,8 +13,11 @@ export async function notify(db: PoolClient, org: string, people: readonly strin
   if (!ids.length) return;
   await db.query("insert into notifications (organisation_id, person_id, title, body, href, urgent) select $1, x, $3, $4, $5, $6 from unnest($2::uuid[]) x",
     [org, ids, note.title, note.body ?? "", note.href, note.urgent ?? false]);
-  await db.query("insert into outbox (organisation_id, channel, payload) select $1, 'push', jsonb_build_object('endpoint', endpoint, 'title', $3::text, 'href', $4::text) from push_subscriptions where person_id = any($2::uuid[])",
-    [org, ids, note.title, note.href]);
+  // Routine alerts wait for the morning, except for people who are working.
+  const held = note.urgent || note.now ? null : quietUntil(new Date());
+  await db.query(`insert into outbox (organisation_id, channel, payload, next_attempt_at) select $1, 'push', jsonb_build_object('endpoint', s.endpoint, 'title', $3::text, 'href', $4::text),
+      case when $5::timestamptz is null or exists (select 1 from shifts h where h.person_id = s.person_id and h.status = 'on') or (select o.settings->>'quietHours' from organisations o where o.id = $1) = 'false' then now() else $5 end
+    from push_subscriptions s where s.person_id = any($2::uuid[])`, [org, ids, note.title, note.href, held]);
   if (note.urgent) await db.query("insert into outbox (organisation_id, channel, payload) select $1, 'email', jsonb_build_object('to', email, 'subject', $3::text, 'text', 'Open Vardren to see the details and respond.', 'href', $4::text) from people where id = any($2::uuid[]) and active",
     [org, ids, note.title, note.href]);
 }

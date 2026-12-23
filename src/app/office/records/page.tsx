@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { recordStatuses, type RecordStatus } from "@/domain/lifecycle";
 import { recordTypeDefs, recordTypes, typeDef } from "@/domain/record-input";
+import { IntelReason } from "@/components/intel-reason";
 import { Live } from "@/components/live";
 import { RecordTable } from "@/components/record-table";
 import { Empty, Head, Panel } from "@/components/ui";
@@ -10,6 +11,7 @@ export const metadata: Metadata = { title: "Records" };
 const label: Record<string, string> = { draft: "Draft", pending: "Waiting for review", active: "Active", overdue: "Overdue", approved: "Approved", rejected: "Sent back", resolved: "Resolved", locked: "Locked", archived: "Archived" };
 export default async function Records({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const p = await signedIn(), q = await searchParams, type = isRecordType(q.type) ? q.type : undefined, status = recordStatuses.find((s) => s === q.status) as RecordStatus | undefined;
+  if (type === "intelligence" && p.can("intel.use") && !p.intelOpen) return <><Head title={typeDef(type).plural} actions={<a className="btn" href="/office/records/new?type=intelligence">New record</a>} /><div className="page"><IntelReason /></div></>;
   const rows = await listRecords(p, { types: type && [type], statuses: status && [status], siteId: p.siteIds.find((s) => s === q.site), text: q.q?.trim() || undefined });
   const shown = recordTypes.filter((t) => { const s = (recordTypeDefs[t] as { sensitivity?: string }).sensitivity; return !s || (s === "medical" ? p.can("medical.read") : p.can("intel.use") && p.has("intelligence")); });
   return <><Live topics={["records"]} /><Head title={type ? typeDef(type).plural : "Records"} actions={<a className="btn" href={`/office/records/new${type ? `?type=${type}` : ""}`}>New record</a>}>{rows.length === 200 ? "Showing the latest 200. Narrow the search to see others." : `${rows.length} shown`}</Head>

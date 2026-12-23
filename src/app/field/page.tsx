@@ -1,5 +1,5 @@
 import { addDays, dayText, fromLondon, hoursText, localParts, timeText, whenText } from "@/domain/time";
-import { Assistance, BookOn, LoneWorker } from "@/components/field";
+import { Assistance, BookOn, LoneWorker, ReadBriefing } from "@/components/field";
 import { ActButton } from "@/components/form";
 import { Jobs } from "@/components/jobs";
 import { Live } from "@/components/live";
@@ -7,9 +7,9 @@ import { Faces, State } from "@/components/ui";
 import { weekStart } from "@/components/week-board";
 import { inTenant } from "@/server/action";
 import { signedIn } from "@/server/principal";
-import { findItems } from "@/server/registers";
+import { briefingsRead, findItems } from "@/server/registers";
 import { findRecords, myJobs } from "@/server/records";
-import { findShifts, shiftCompany, unsignedBeforeBooking } from "@/server/shifts";
+import { findShifts, shiftCompany, sitePlace, unsignedBeforeBooking } from "@/server/shifts";
 
 export default async function FieldHome() {
   const p = await signedIn();
@@ -24,14 +24,14 @@ export default async function FieldHome() {
   }));
   const shift = shifts.find((s) => s.status === "on") ?? shifts.find((s) => s.ends_at > now);
   const near = shift && (shift.status === "on" || shift.starts_at.getTime() - now.getTime() < 3_600_000);
-  const { jobs, unsigned } = await inTenant(p, async ({ db }) => ({ jobs: await myJobs(db, p), unsigned: shift && shift.status !== "on" ? await unsignedBeforeBooking(db, p, shift.site_id) : [] }));
+  const { jobs, unsigned, place, read } = await inTenant(p, async ({ db }) => ({ jobs: await myJobs(db, p), unsigned: shift && shift.status !== "on" ? await unsignedBeforeBooking(db, p, shift.site_id) : [], place: shift && shift.status !== "on" ? await sitePlace(db, shift.site_id) : undefined, read: await briefingsRead(db, p, briefings.map((b) => b.id)) }));
   const company = shift?.status === "on" ? await inTenant(p, ({ db }) => shiftCompany(db, p, shift)) : null;
   const planned = week.reduce((n, s) => n + Math.round((s.ends_at.getTime() - s.starts_at.getTime()) / 60_000) - s.break_minutes, 0);
   const phone = String(p.settings.controlPhone ?? "");
   return <><Live topics={["records", "shifts"]} /><h1 className="sr">Home</h1>
     <Jobs person={p.id} jobs={jobs.map((j) => ({ id: j.id, status: j.status, instructions: j.instructions, site: j.site_name }))} />
     {unsigned.length > 0 && <section className="panel tint m-lavender stack" style={{ gap: 10 }}><h2>Read and sign before you start</h2>{unsigned.map((u) => <a key={u.id} className="btn" href={`/field/documents/${u.id}`}>{u.title}</a>)}</section>}
-    <div className="duty">{!check && (shift ? <section className={`next shift ${near ? "" : "plain"}`} aria-label="Your shift"><div><h2>{shift.status === "on" ? `Active shift · ${timeText(shift.starts_at)} to ${timeText(shift.ends_at)}` : near ? `Starting soon · ${timeText(shift.starts_at)} to ${timeText(shift.ends_at)}` : "Your next shift"}</h2><p className="small">{shift.site_name}{!near && `, ${whenText(shift.starts_at)} to ${timeText(shift.ends_at)}`}</p></div>{near && !unsigned.length && <BookOn person={p.id} shift={{ id: shift.id, status: shift.status }} />}</section>
+    <div className="duty">{!check && (shift ? <section className={`next shift ${near ? "" : "plain"}`} aria-label="Your shift"><div><h2>{shift.status === "on" ? `Active shift · ${timeText(shift.starts_at)} to ${timeText(shift.ends_at)}` : near ? `Starting soon · ${timeText(shift.starts_at)} to ${timeText(shift.ends_at)}` : "Your next shift"}</h2><p className="small">{shift.site_name}{!near && `, ${whenText(shift.starts_at)} to ${timeText(shift.ends_at)}`}</p></div>{near && !unsigned.length && <BookOn person={p.id} shift={{ id: shift.id, status: shift.status }} place={place} />}</section>
       : <p className="muted">You have no shifts in the next two weeks.</p>)}
     <LoneWorker person={p.id} sites={p.sites} controlPhone={phone} shiftLine={shift?.status === "on" ? { title: `Active shift · ${timeText(shift.starts_at)} to ${timeText(shift.ends_at)}`, site: shift.site_name } : null} server={check ? { id: check.id, title: check.title, dueAt: check.due_at!.toISOString(), interval: check.interval_minutes ?? 60 } : null} /></div>
     <Assistance person={p.id} sites={p.sites} controlPhone={phone} />
@@ -41,7 +41,7 @@ export default async function FieldHome() {
     {sent.length > 0 && <section className="panel flush"><h2>Sent back to you</h2><ul className="list">{sent.map((r) => <li key={r.id}><a href={`/field/records/${r.id}`}>{r.title}</a><State is={r.status} /></li>)}</ul></section>}
     <div className="tiles"><a className="tile m-peach" href="/field/report/incident">Report an incident</a><a className="tile m-lavender" href="/field/report/notebook_entry">Notebook</a><a className="tile m-grey" href="/field/report/occurrence">Occurrence book</a><a className="tile m-yellow" href="/field/report/statement">Statement</a></div>
     {tasks.length > 0 && <section className="panel flush"><h2>Your tasks</h2><ul className="list">{tasks.map((t) => <li key={t.id}><span>{t.title}{t.data.detail && <span className="muted small" style={{ display: "block" }}>{t.data.detail}</span>}</span><DoneTask id={t.id} /></li>)}</ul></section>}
-    {briefings.length > 0 && <section className="panel stack"><h2>Briefings</h2>{briefings.map((b) => <details key={b.id}><summary>{b.title}</summary><p className="pre">{b.data.detail}</p></details>)}</section>}
+    {briefings.length > 0 && <section className="panel stack"><h2>Briefings</h2>{briefings.map((b) => <details key={b.id} open={!read.has(b.id)}><summary>{b.title}</summary><div className="stack" style={{ gap: 10 }}><p className="pre">{b.data.detail}</p>{read.has(b.id) ? <p className="small muted">You have read this.</p> : <div><ReadBriefing person={p.id} id={b.id} title={b.title} /></div>}</div></details>)}</section>}
   </>;
 }
 const DoneTask = ({ id }: { id: string }) => <ActButton target={{ action: "item.move" }} input={{ id, to: "done" }} label="Done" tone="quiet small" />;

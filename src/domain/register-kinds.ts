@@ -1,8 +1,9 @@
 import { z } from "zod";
+import { questionsOf } from "./patrol.ts";
 import type { Capability, ModuleId } from "./access.ts";
 
 /** Registers share one storage and one set of screens. Adding a kind here adds its list, form, history, permissions and expiry checks. */
-export type KindField = { key: string; label: string; type: "text" | "long" | "date" | "number" | "money" | "select"; required?: boolean; options?: readonly string[]; hint?: string };
+export type KindField = { key: string; label: string; type: "text" | "long" | "date" | "number" | "money" | "select" | "days" | "time"; required?: boolean; options?: readonly string[]; hint?: string };
 export type KindStatus = { id: string; label: string; tone: "neutral" | "good" | "warn" | "bad" };
 export type KindMove = { from: readonly string[]; to: string; label: string; confirm?: string };
 export type RegisterKindDef = {
@@ -21,6 +22,8 @@ const t = (key: string, label: string, required = false, hint?: string): KindFie
 const long = (key: string, label: string, required = false): KindField => ({ key, label, type: "long", required });
 const date = (key: string, label: string, required = false): KindField => ({ key, label, type: "date", required });
 const num = (key: string, label: string, required = false): KindField => ({ key, label, type: "number", required });
+const time = (key: string, label: string): KindField => ({ key, label, type: "time" });
+export const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] as const;
 const money = (key: string, label: string): KindField => ({ key, label, type: "money", required: true });
 const pick = (key: string, label: string, options: readonly string[]): KindField => ({ key, label, type: "select", options, required: true });
 const s = (id: string, label: string, tone: KindStatus["tone"] = "neutral"): KindStatus => ({ id, label, tone });
@@ -39,7 +42,8 @@ export const registerKinds: readonly RegisterKindDef[] = [
   { id: "absence", label: "Absence", plural: "Absence", prefix: "ABS", group: "People", module: "people", manage: "workforce.manage", self: "create", person: true, titleFrom: "absenceType", ...live, note: "Record the fact of absence only. Do not record a medical condition here.",
     fields: [pick("absenceType", "Type", ["Sickness", "Lateness", "Missed shift", "Other"]), date("startDate", "First day", true), date("endDate", "Last day")] },
   { id: "availability", label: "Availability", plural: "Availability", prefix: "AVL", group: "People", module: "people", manage: "workforce.manage", self: "create", person: true, titleFrom: "pattern", ...live,
-    fields: [t("pattern", "When you can work", true, "For example: Monday to Thursday, nights"), date("fromDate", "From"), date("untilDate", "Until")] },
+    note: "The rota checks shifts against the days and times given here. It warns, and does not stop anyone.",
+    fields: [t("pattern", "In a few words", true, "For example: weekday days only"), { key: "days", label: "Days", type: "days" }, time("earliest", "Not before"), time("latest", "Finished by"), date("fromDate", "From"), date("untilDate", "Until")] },
   { id: "onboarding", label: "Onboarding step", plural: "Onboarding", prefix: "ONB", group: "People", module: "people", manage: "workforce.manage", self: "read", person: true, titleFrom: "step", ...todo,
     fields: [pick("step", "Step", ["Personal details", "Right to work", "Vetting", "Licence check", "Contract", "Payroll details", "Uniform and equipment", "Site induction"]), date("dueDate", "Due"), long("notes", "Notes")] },
   { id: "restriction", label: "Placement restriction", plural: "Restrictions", prefix: "RST", group: "People", module: "people", manage: "workforce.manage", person: true, site: true, expiry: "Ends", titleFrom: "askedBy", ...live, note: "Stops this person being given shifts at the site. Record who asked, not allegations.",
@@ -54,7 +58,7 @@ export const registerKinds: readonly RegisterKindDef[] = [
   { id: "right-to-work", label: "Right-to-work check", plural: "Right to work", prefix: "RTW", group: "Compliance", module: "compliance", manage: "compliance.manage", person: true, expiry: "Follow-up due", titleFrom: "method", ...checked, note: "Record that the check was done and when. Do not record document or share code numbers.",
     fields: [pick("method", "How it was checked", ["Original document", "Home Office online check", "Identity service provider"]), date("checkedOn", "Checked on", true), num("weeklyLimit", "Weekly hours limit, if their permission has one")] },
   { id: "screening", label: "Screening file", plural: "Screening", prefix: "SCR", group: "Compliance", module: "compliance", manage: "compliance.manage", person: true, expiry: "Screen again by", titleFrom: "standard", note: "Tracks the decision only. Keep references, credit and criminal record results out of here.",
-    fields: [pick("standard", "Standard", ["BS 7858", "Client's own standard"]), date("startedOn", "Started", true), t("decidedBy", "Decision made by"), long("conditions", "Conditions, if cleared with limits")],
+    fields: [pick("standard", "Standard", ["BS 7858", "Client's own standard"]), date("startedOn", "Started", true), { ...date("historyFrom", "History starts later than five years ago"), hint: "Only if they left full-time education, or turned 16, less than five years before." }, t("decidedBy", "Decision made by"), long("conditions", "Conditions, if cleared with limits")],
     statuses: [s("open", "In progress", "warn"), s("limited", "Cleared with limits", "warn"), s("cleared", "Cleared", "good"), s("refused", "Not cleared", "bad"), s("expired", "Screening due", "bad")],
     moves: [{ from: ["open", "limited", "expired"], to: "cleared", label: "Mark as cleared", confirm: "This records that every check was completed and you accept the result." }, { from: ["open"], to: "limited", label: "Clear with limits" }, { from: ["open", "limited"], to: "refused", label: "Do not clear" }] },
   { id: "induction", label: "Site induction", plural: "Inductions", prefix: "IND", group: "Compliance", module: "compliance", manage: "compliance.manage", self: "read", person: true, site: true, expiry: "Repeat by", titleFrom: "givenBy", ...checked,
@@ -63,7 +67,7 @@ export const registerKinds: readonly RegisterKindDef[] = [
     fields: [t("item", "Item", true, "For example: risk assessment, assignment instructions, fire plan"), t("owner", "Owner")] },
 
   { id: "checkpoint", label: "Patrol checkpoint", plural: "Patrol checkpoints", prefix: "CHK", group: "Operations", manage: "ops.manage", open: true, site: true, titleFrom: "name", ...live, note: "Set a code and print it at the checkpoint, so a visit can only be recorded by someone standing there.",
-    fields: [t("name", "Checkpoint", true), num("order", "Order on the route"), t("code", "Code shown at the checkpoint")] },
+    fields: [t("name", "Checkpoint", true), num("order", "Order on the route"), t("code", "Code shown at the checkpoint"), { ...long("questions", "Yes or no questions"), hint: "One to a line, worded so that Yes means all is well. For example: Is the fire door shut? A No is sent to supervisors as a site check." }] },
   { id: "task", label: "Task", plural: "Tasks", prefix: "TSK", group: "Operations", manage: "ops.manage", self: "read", person: true, site: true, expiry: "Due", titleFrom: "task", ...todo, fields: [t("task", "Task", true), long("detail", "Detail")] },
   { id: "briefing", label: "Briefing", plural: "Briefings", prefix: "BRF", group: "Operations", manage: "ops.manage", open: true, site: true, titleFrom: "subject", ...live, fields: [t("subject", "Subject", true), long("detail", "Briefing", true)] },
   { id: "key", label: "Key or access card", plural: "Keys", prefix: "KEY", group: "Operations", manage: "ops.manage", person: true, site: true, titleFrom: "name", fields: [t("name", "Key or card", true), t("tag", "Tag number")],
@@ -77,7 +81,7 @@ export const registerKinds: readonly RegisterKindDef[] = [
   { id: "exclusion", label: "Exclusion", plural: "Exclusions", prefix: "EXC", group: "Intelligence", module: "intelligence", manage: "intel.use", site: true, titleFrom: "name", ...live, expiryNeeded: true, expiry: "Ends", fields: [t("name", "Name", true), long("grounds", "Reason", true), t("authorisedBy", "Authorised by", true)] },
 
   { id: "client", label: "Client", plural: "Clients", prefix: "CLI", group: "Clients", module: "clients", manage: "clients.manage", titleFrom: "name", ...live, fields: [t("name", "Client", true), t("contactName", "Main contact"), t("contactEmail", "Contact email"), t("contactPhone", "Contact phone")] },
-  { id: "contract", label: "Contract", plural: "Contracts", prefix: "CTR", group: "Clients", module: "clients", manage: "clients.manage", site: true, expiry: "Ends", titleFrom: "client", ...live, fields: [t("client", "Client", true), date("startsOn", "Starts", true), num("weeklyHours", "Contracted hours a week"), long("terms", "Key terms")] },
+  { id: "contract", label: "Contract", plural: "Contracts", prefix: "CTR", group: "Clients", module: "clients", manage: "clients.manage", site: true, expiry: "Ends", titleFrom: "client", ...live, fields: [t("client", "Client", true), date("startsOn", "Starts", true), num("weeklyHours", "Contracted hours a week"), { ...money("chargeRate", "Charge rate an hour (£)"), required: false }, { ...num("fillTarget", "Target: shifts covered (%)"), hint: "For example 98" }, num("patrolTarget", "Target: checkpoint visits a week"), long("terms", "Key terms")] },
 
   { id: "allowance", label: "Allowance", plural: "Allowances", prefix: "ALW", group: "Payroll", module: "payroll", manage: "payroll.manage", self: "read", person: true, titleFrom: "label", ...paid, fields: [t("label", "Allowance", true), money("amount", "Amount (£)"), date("onDate", "Date", true)] },
   { id: "expense", label: "Expense", plural: "Expenses", prefix: "EXP", group: "Payroll", module: "payroll", manage: "payroll.manage", self: "create", person: true, titleFrom: "label", ...paid, fields: [t("label", "Expense", true), money("amount", "Amount (£)"), date("onDate", "Date", true)] },
@@ -94,15 +98,19 @@ export function dataSchema(kind: RegisterKindDef) {
   for (const f of kind.fields) {
     const base: z.ZodType =
       f.type === "date" ? isoDate
+      : f.type === "time" ? z.iso.time({ precision: -1, error: "Enter a time" })
+      : f.type === "days" ? z.array(z.enum(weekdays)).max(7)
       : f.type === "number" ? z.coerce.number("Enter a number").min(0).max(100_000)
       : f.type === "money" ? z.string().trim().regex(/^\d{1,6}(\.\d{1,2})?$/, "Enter an amount in pounds, for example 12.50")
       : f.type === "select" ? z.enum((f.options ?? []) as [string, ...string[]], "Choose one")
       : z.string().trim().min(1, `${f.label} is needed`).max(f.type === "long" ? 5000 : 200);
-    shape[f.key] = f.required ? base : z.preprocess((v) => (v === "" || v === null ? undefined : v), base.optional());
+    shape[f.key] = f.required ? base : z.preprocess((v) => (v === "" || v === null || (Array.isArray(v) && !v.length) ? undefined : v), base.optional());
   }
   return z.object(shape);
 }
 
+/** A saved value as people read it. */
+export const plain = (f: KindField, v: unknown): string => (v === undefined || v === null ? "" : Array.isArray(v) ? v.join(", ") : f.key === "questions" ? questionsOf(v).join("\n") : String(v));
 /** Days until a date, by calendar day in London. Negative once past. */
 export function daysUntil(isoDay: string, now: Date): number {
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(now);

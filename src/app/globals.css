@@ -125,3 +125,5 @@ details > summary { cursor: pointer; font-weight: 600; } details[open] > summary
   .chat { grid-template-columns: 1fr; } .chat.reading .channels { display: none; } .doorway { grid-template-columns: 1fr; margin: 12px; min-height: calc(100dvh - 24px); } .doorway .hello { padding-block: 28px; gap: 20px; }
 }
 @media print { .railbox, .top, .no-print, .btn { display: none !important; } .window, .work { display: block; margin: 0; padding: 0; box-shadow: none; } body, .work { background: #fff; } }
+.tags { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; } .qr svg { width: 100%; max-width: 210px; height: auto; }
+@media print { .tags { grid-template-columns: 1fr 1fr; } .tags .panel { break-inside: avoid; border: 1px solid #000; } }

@@ -7,7 +7,7 @@ const db = new pg.Client({ connectionString: url.href });
 await db.connect();
 const now = Date.now(), at = (m) => new Date(now + m * 60_000), day = (n) => new Date(now + n * 86_400_000).toISOString().slice(0, 10);
 async function org(slug, name, fill) {
-  const o = (await db.query("insert into organisations (slug, legal_name, settings) values ($1, $2, $3) returning id", [slug, name, { controlPhone: "020 7946 0100" }])).rows[0].id;
+  const o = (await db.query("insert into organisations (slug, legal_name, settings) values ($1, $2, $3) returning id", [slug, name, { controlPhone: "020 7946 0100", permanentPresence: true }])).rows[0].id;
   await db.query("select set_config('app.org_id', $1, false)", [o]);
   const site = async (n, a) => (await db.query("insert into sites (organisation_id, name, address) values ($1, $2, $3) returning id", [o, n, a])).rows[0].id;
   const person = async (n, role, sites, title, caps = []) => (await db.query("insert into people (organisation_id, email, display_name, job_title, role, site_ids, capabilities) values ($1, $2, $3, $4, $5, $6, $7) returning id", [o, `${n.split(" ")[0].toLowerCase()}@${slug}.example`, n, title, role, sites, caps])).rows[0].id;
@@ -40,11 +40,13 @@ await org("harbour", "Harbour Guarding (example)", async ({ o, site, person, rec
   for (const x of [o1, o2, o3, o4]) await item("right-to-work", "RTW", "Original document", { method: "Original document", checkedOn: day(-300) }, { status: "valid", person: x, by: admin });
   for (const x of [o1, o2, o3]) await item("screening", "SCR", "BS 7858", { standard: "BS 7858", startedOn: day(-320) }, { status: "cleared", person: x, expires: day(900), by: admin });
   await item("training", "TRN", "First aid at work", { course: "First aid at work", provider: "Example provider", completedOn: day(-1000) }, { status: "valid", person: o1, expires: day(25), by: admin });
-  for (const [name, order, code] of [["North gate", 1, "NG7"], ["Bay 4", 2, ""], ["Tank farm", 3, "TF2"]]) { const c = await item("checkpoint", "CHK", name, { name, order, code }, { status: "active", site: dock, by: sup }); if (order < 3) await db.query("insert into patrol_scans (id, organisation_id, checkpoint_id, site_id, person_id, scanned_at) values ($1,$2,$3,$4,$5,$6)", [id(), o, c, dock, o1, at(-order * 38)]); }
+  for (const [name, order, code] of [["North gate", 1, "NG7"], ["Bay 4", 2, ""], ["Tank farm", 3, "TF2"]]) { const c = await item("checkpoint", "CHK", name, { name, order, code, ...(order === 3 && { questions: "Is the gate locked?\nAre the lights working?" }) }, { status: "active", site: dock, by: sup }); if (order < 3) await db.query("insert into patrol_scans (id, organisation_id, checkpoint_id, site_id, person_id, scanned_at) values ($1,$2,$3,$4,$5,$6)", [id(), o, c, dock, o1, at(-order * 38)]); }
   await item("leave", "LVE", "Annual leave", { leaveType: "Annual leave", startDate: day(20), endDate: day(27), hours: 40 }, { status: "submitted", person: o1, by: o1 });
   await item("expense", "EXP", "Mileage to Fenner Plant", { label: "Mileage to Fenner Plant", amount: "18.45", onDate: day(-6) }, { status: "approved", person: o1, by: o1 });
   await item("task", "TSK", "Replace the torch batteries", { task: "Replace the torch batteries", detail: "Spares are in the gatehouse cupboard." }, { status: "open", person: o1, by: sup });
   await item("briefing", "BRF", "Crane lift on Thursday", { subject: "Crane lift on Thursday", detail: "Keep the quay road clear from 06:00 to 11:00." }, { status: "active", site: dock, by: sup });
+  await item("contract", "CTR", "Eastgate Port Services", { client: "Eastgate Port Services", startsOn: day(-200), weeklyHours: 80, chargeRate: "19.50", fillTarget: 98, patrolTarget: 40 }, { status: "active", site: dock, by: admin });
+  await db.query("update sites set latitude = 51.5013, longitude = -0.0281 where id = $1", [dock]);
   await item("client", "CLI", "Eastgate Port Services", { name: "Eastgate Port Services", contactName: "Example contact" }, { status: "active", by: admin });
   await db.query("insert into pay_rates (organisation_id, reference, scope, hourly_pence, overtime_multiplier, starts_on) values ($1, 'RATE-2026-100001', 'Default', 1350, 1.5, $2)", [o, day(-300)]);
   const all = await channel("Everyone", "channel", null, admin); await channel("Announcements", "announcement", null, admin); const d = await channel("Eastgate Dock", "channel", dock, sup);

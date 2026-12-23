@@ -34,8 +34,15 @@ export const createRecordInput = z
     occurredAt: z.iso.datetime().optional(),
     checkInMinutes: z.coerce.number().int().min(5).max(720).optional(),
     draft: z.boolean().default(false),
+    /** Assistance only: help is needed, but a call or a ringing phone would make things worse. */
+    discreet: z.boolean().default(false),
+    grading: z.object({ source: z.enum(["1", "2", "3"]), information: z.enum(["A", "B", "C", "D", "E"]), handling: z.enum(["P", "C"]) }).optional(),
+    /** A formal witness statement: the writer's typed name under the legal declaration. */
+    declaration: z.object({ agree: z.boolean(), name: z.string().trim().max(120) }).optional(),
   })
   .superRefine((value, ctx) => {
+    if (value.type === "intelligence" && !value.grading) ctx.addIssue({ code: "custom", path: ["grading.source"], message: "Grade the source, the information and the handling" });
+    if (value.declaration?.agree && value.declaration.name.length < 3) ctx.addIssue({ code: "custom", path: ["declaration.name"], message: "Type your full name to sign the declaration" });
     if (value.type === "lone_worker_check" && value.checkInMinutes === undefined) ctx.addIssue({ code: "custom", path: ["checkInMinutes"], message: "Choose the check-in interval" });
   });
 

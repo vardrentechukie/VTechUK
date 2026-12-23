@@ -26,6 +26,9 @@ test("Theo's lookups return what the person can see, and nothing medical", { ski
   assert.match(officer.out, /Substation walk/); assert.doesNotMatch(officer.out, /Forced shutter|SIA/);
   const odd = await ask("Ruth Adeyemi", [{ name: "delete_everything", args: {} }, { name: "constructor", args: {} }, { name: "find_records", args: { status: "nonsense" } }]);
   assert.equal(odd.out.match(/"error"/g).length, 3);
+  // Links only for what the answer names, and only to things this person can open. Everything looked at is kept for the audit trail.
+  const real = (JSON.parse(ruth.out)[0].response, ruth.out.match(/INC-\d{4}-\d{6}/)[0]), named = await runTheo(await principal("Ruth Adeyemi"), "q", [], (() => { let n = 0; return async () => ({ content: { role: "model", parts: [] }, calls: n++ ? [] : [{ name: "find_records", args: {} }], text: `See ${real} and INC-2026-000000` }); })());
+  assert.deepEqual(named.sources.map((s) => s.label), [real]); assert.match(named.sources[0].href, /^\/office\/records\//); assert.ok(named.looked.length > 1);
   const loop = await runTheo(await principal("Ruth Adeyemi"), "q", [], async () => ({ content: { role: "model", parts: [] }, calls: [{ name: "find_records", args: {} }], text: "" })); assert.match(loop.text, /narrower/);
 });
 test("email: sent once, retried after a failure, carries no details, and is cleared once sent", { skip }, async () => {

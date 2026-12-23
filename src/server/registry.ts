@@ -6,6 +6,7 @@ import { chatActions } from "./chat";
 import { evidenceActions } from "./evidence";
 import { payrollActions } from "./payroll";
 import { recordActions } from "./records";
+import { reportActions } from "./reports";
 import { registerActions } from "./registers";
 import { shiftActions } from "./shifts";
 
@@ -17,4 +18,4 @@ const mine = {
   }),
 };
 /** Every change the company application can make, in one place. */
-export const actions: Record<string, Action> = { ...recordActions, ...registerActions, ...shiftActions, ...evidenceActions, ...chatActions, ...payrollActions, ...adminActions, ...mine };
+export const actions: Record<string, Action> = { ...recordActions, ...registerActions, ...shiftActions, ...evidenceActions, ...chatActions, ...payrollActions, ...reportActions, ...adminActions, ...mine };

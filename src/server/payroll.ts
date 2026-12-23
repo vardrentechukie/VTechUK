@@ -3,7 +3,10 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { z } from "zod";
-import { calculateLine, fingerprint, pickRate, poundsToPence, type Issue, type PayElement, type RateRecord } from "@/domain/pay-calc";
+import { amountForMinutes, calculateLine, fingerprint, pickRate, poundsToPence, type Issue, type PayElement, type RateRecord } from "@/domain/pay-calc";
+import { bankHolidays, type Region } from "@/domain/bank-holidays";
+import { holidayHours, wageRatesOn } from "@/domain/minimum-wage";
+import { premiumMinutes, type PremiumRules } from "@/domain/premiums";
 import { approvalBlockers, canMove } from "@/domain/pay-run";
 import { formatHours, formatPence } from "@/domain/payroll-math";
 import { toCsv } from "@/domain/csv-out";
@@ -13,16 +16,20 @@ import { HttpError, notFoundError, refuse } from "./errors";
 import { notify } from "./notify";
 import { need, needRecentSignIn, type Principal } from "./principal";
 
-export type Line = { name: string; elements: PayElement[]; issues: Issue[]; regularMinutes: number; overtimeMinutes: number; grossPence: number; reimbursementPence: number; deductionPence: number; shiftIds: string[]; itemIds: string[] };
+export type Line = { name: string; employeeNo: string; /** Holiday built up, for people whose hours are irregular. */ holidayHours: number; elements: PayElement[]; issues: Issue[]; regularMinutes: number; overtimeMinutes: number; grossPence: number; reimbursementPence: number; deductionPence: number; shiftIds: string[]; itemIds: string[] };
 export type RunRow = { id: string; reference: string; period_start: string; period_end: string; status: "draft" | "approved" | "locked"; calculated_by: string | null; approved_by: string | null; updated_at: Date };
 const runSelect = "select id, reference, to_char(period_start, 'YYYY-MM-DD') as period_start, to_char(period_end, 'YYYY-MM-DD') as period_end, status, calculated_by, approved_by, updated_at from pay_runs";
 
 /** Works out gross pay from approved hours and approved pay items not yet paid. Tax, National Insurance and pension are the payroll provider's job. */
-async function calculate(db: PoolClient, run: Pick<RunRow, "period_start" | "period_end">): Promise<Map<string, Line>> {
-  const shifts = (await db.query("select id, person_id, worked_minutes, overtime from shifts where status = 'approved' and starts_at >= $1 and starts_at < $2 order by starts_at", [fromLondon(run.period_start, "00:00"), fromLondon(addDays(run.period_end, 1), "00:00")])).rows;
+async function calculate(db: PoolClient, run: Pick<RunRow, "period_start" | "period_end">, settings: Record<string, unknown>): Promise<Map<string, Line>> {
+  const shifts = (await db.query("select id, person_id, worked_minutes, overtime, coalesce(greatest(started_at, starts_at), starts_at) as began, coalesce(finished_at, ends_at) as ended from shifts where status = 'approved' and starts_at >= $1 and starts_at < $2 order by starts_at", [fromLondon(run.period_start, "00:00"), fromLondon(addDays(run.period_end, 1), "00:00")])).rows;
   const items = (await db.query("select id, kind, reference, title, person_id, data from items where kind in ('allowance', 'expense', 'deduction') and status = 'approved' and data->>'onDate' <= $1 order by reference", [run.period_end])).rows;
-  const rates: RateRecord[] = (await db.query("select id, reference, scope, person_id, job_title, hourly_pence, overtime_multiplier, to_char(starts_on, 'YYYY-MM-DD') as day, active from pay_rates")).rows.map((r) => ({ id: r.id, reference: r.reference, scope: r.scope, employeeId: r.person_id, role: r.job_title, hourly: r.hourly_pence / 100, overtimeMultiplier: r.overtime_multiplier, from: r.day, status: r.active ? "active" : "ended" }));
-  const people = (await db.query("select id, display_name, job_title from people")).rows;
+  const rates: RateRecord[] = (await db.query("select id, reference, scope, person_id, job_title, hourly_pence, overtime_multiplier, night_multiplier, weekend_multiplier, holiday_multiplier, to_char(starts_on, 'YYYY-MM-DD') as day, active from pay_rates")).rows.map((r) => ({ id: r.id, reference: r.reference, scope: r.scope, employeeId: r.person_id, role: r.job_title, hourly: r.hourly_pence / 100, overtimeMultiplier: r.overtime_multiplier, premiums: { night: r.night_multiplier, weekend: r.weekend_multiplier, holiday: r.holiday_multiplier }, from: r.day, status: r.active ? "active" : "ended" }));
+  const people = (await db.query("select id, display_name, job_title, employee_no from people")).rows;
+  const taken = (await db.query("select person_id, (data->>'hours')::numeric as hours from items where kind = 'leave' and status = 'approved' and data->>'leaveType' = 'Annual leave' and data->>'startDate' between $1 and $2", [run.period_start, run.period_end])).rows as { person_id: string; hours: string }[];
+  const region = (settings.region ?? "england-and-wales") as Region, year = Number(run.period_start.slice(0, 4));
+  const rules: PremiumRules = { nightFrom: String(settings.nightFrom ?? "23:00"), nightTo: String(settings.nightTo ?? "06:00"), holidays: new Set([...bankHolidays(year, region), ...bankHolidays(year + 1, region), ...((settings.extraHolidays as string[] | undefined) ?? [])]) };
+  const floor = wageRatesOn(run.period_start), money = (pence: number) => `£${formatPence(pence)}`;
   const out = new Map<string, Line>();
   for (const person of people) {
     const own = shifts.filter((s) => s.person_id === person.id), extra = items.filter((i) => i.person_id === person.id);
@@ -30,16 +37,26 @@ async function calculate(db: PoolClient, run: Pick<RunRow, "period_start" | "per
     const of = (kind: string) => extra.filter((i) => i.kind === kind).map((i) => ({ id: i.id, reference: i.reference, label: i.title, amountPence: poundsToPence(String(i.data.amount), i.reference) }));
     const minutes = (list: typeof own) => list.reduce((n, s) => n + s.worked_minutes, 0);
     const total = minutes(own), overtime = minutes(own.filter((s) => s.overtime));
-    const line = calculateLine({ timesheets: own.length ? [{ id: person.id, reference: `${own.length} approved shift${own.length === 1 ? "" : "s"}`, hours: total / 60, overtimeHours: overtime / 60 }] : [],
-      rate: pickRate(rates, { id: person.id, jobTitle: person.job_title || null }, run.period_end), allowances: of("allowance"), expenses: of("expense"), deductions: of("deduction"), adjustments: [], newId: randomUUID });
-    out.set(person.id, { name: person.display_name, elements: line.elements, issues: line.issues, regularMinutes: line.regularMinutes, overtimeMinutes: line.overtimeMinutes, grossPence: line.grossPence, reimbursementPence: line.reimbursementPence, deductionPence: line.deductionPence, shiftIds: own.map((s) => s.id), itemIds: extra.map((i) => i.id) });
+    const rate = pickRate(rates, { id: person.id, jobTitle: person.job_title || null }, run.period_end), higher = new Map<string, { label: string; percent: number; minutes: number }>();
+    if (rate) for (const s of own.filter((x) => !x.overtime)) for (const x of premiumMinutes(s.began, s.ended, s.worked_minutes, rate.premiums, rules)) higher.set(x.label, { ...x, minutes: x.minutes + (higher.get(x.label)?.minutes ?? 0) });
+    const line = calculateLine({ premium: [...higher.values()], timesheets: own.length ? [{ id: person.id, reference: `${own.length} approved shift${own.length === 1 ? "" : "s"}`, hours: total / 60, overtimeHours: overtime / 60 }] : [],
+      rate, allowances: of("allowance"), expenses: of("expense"), deductions: of("deduction"), adjustments: [], newId: randomUUID });
+    if (rate && floor && total) {
+      if (rate.ratePence < floor.under21) line.issues.push({ severity: "blocking", message: `${money(rate.ratePence)} an hour is below the minimum wage for any adult, which is ${money(floor.under21)}.` });
+      else if (rate.ratePence < floor.adult) line.issues.push({ severity: "warning", message: `${money(rate.ratePence)} an hour is below the National Living Wage of ${money(floor.adult)}. It is only lawful if they were under 21 or an apprentice in this period.` });
+      // Higher rates for nights, weekends and overtime do not count towards the minimum wage. Some deductions reduce it.
+      else if (Math.floor((amountForMinutes(total, rate.ratePence) - line.deductionPence) * 60 / total) < floor.adult) line.issues.push({ severity: "warning", message: `After deductions they are paid less than the National Living Wage of ${money(floor.adult)} an hour. Check that each deduction is one the law allows to do that.` });
+    }
+    const off = taken.filter((l) => l.person_id === person.id).reduce((n, l) => n + Number(l.hours), 0);
+    if (off) line.issues.push({ severity: "warning", message: `They have ${off} hours of annual leave starting in this period. Holiday pay is not worked out here: add it as an allowance, or let your payroll provider do it.` });
+    out.set(person.id, { name: person.display_name, employeeNo: person.employee_no, holidayHours: holidayHours(total), elements: line.elements, issues: line.issues, regularMinutes: line.regularMinutes, overtimeMinutes: line.overtimeMinutes, grossPence: line.grossPence, reimbursementPence: line.reimbursementPence, deductionPence: line.deductionPence, shiftIds: own.map((s) => s.id), itemIds: extra.map((i) => i.id) });
   }
   return out;
 }
 const mark = (l: Line) => fingerprint(l) + JSON.stringify([l.shiftIds, l.itemIds]);
 async function saveLines(db: PoolClient, p: Principal, run: RunRow) {
   await db.query("delete from pay_lines where pay_run_id = $1", [run.id]);
-  for (const [person, line] of await calculate(db, run)) await db.query("insert into pay_lines (organisation_id, pay_run_id, person_id, line, fingerprint) values ($1, $2, $3, $4, $5)", [p.organisationId, run.id, person, JSON.stringify(line), mark(line)]);
+  for (const [person, line] of await calculate(db, run, p.settings)) await db.query("insert into pay_lines (organisation_id, pay_run_id, person_id, line, fingerprint) values ($1, $2, $3, $4, $5)", [p.organisationId, run.id, person, JSON.stringify(line), mark(line)]);
   await db.query("update pay_runs set calculated_by = $2, updated_at = now() where id = $1", [run.id, p.id]);
 }
 async function load(db: PoolClient, id: string, lock = false): Promise<RunRow> {
@@ -52,7 +69,7 @@ const lines = async (db: PoolClient, run: string) => (await db.query("select per
 export const listRuns = (p: Principal) => inTenant(p, async ({ db }) => {
   need(p, "payroll.manage", "payroll");
   const runs = (await db.query<RunRow & { people: number; gross: string }>(`select r.*, (select count(*)::int from pay_lines l where l.pay_run_id = r.id) as people, (select coalesce(sum((line->>'grossPence')::bigint), 0) from pay_lines l where l.pay_run_id = r.id) as gross from (${runSelect}) r order by period_start desc`)).rows;
-  const rates = (await db.query("select r.id, r.reference, r.scope, r.job_title, r.hourly_pence, r.overtime_multiplier, to_char(r.starts_on, 'YYYY-MM-DD') as starts_on, r.active, x.display_name as who from pay_rates r left join people x on x.id = r.person_id order by r.active desc, r.scope, r.starts_on desc")).rows as { id: string; reference: string; scope: string; job_title: string | null; hourly_pence: number; overtime_multiplier: string | null; starts_on: string; active: boolean; who: string | null }[];
+  const rates = (await db.query("select r.id, r.reference, r.scope, r.job_title, r.hourly_pence, r.overtime_multiplier, r.night_multiplier, r.weekend_multiplier, r.holiday_multiplier, to_char(r.starts_on, 'YYYY-MM-DD') as starts_on, r.active, x.display_name as who from pay_rates r left join people x on x.id = r.person_id order by r.active desc, r.scope, r.starts_on desc")).rows as { id: string; reference: string; scope: string; job_title: string | null; hourly_pence: number; overtime_multiplier: string | null; night_multiplier: string | null; weekend_multiplier: string | null; holiday_multiplier: string | null; starts_on: string; active: boolean; who: string | null }[];
   return { runs, rates };
 });
 export const runDetail = (p: Principal, id: string) => inTenant(p, async ({ db }) => {
@@ -85,7 +102,7 @@ const move = action(z.object({ id: z.uuid(), to: z.enum(["draft", "approved", "l
     // Lock what is being paid, then make sure it is still what was calculated.
     await db.query("select 1 from shifts where status = 'approved' for update");
     await db.query("select 1 from items where kind in ('allowance', 'expense', 'deduction') and status = 'approved' for update");
-    const now = await calculate(db, run), saved = await lines(db, id);
+    const now = await calculate(db, run, p.settings), saved = await lines(db, id);
     const stale = now.size !== saved.length || saved.some((s) => !now.has(s.person_id) || mark(now.get(s.person_id)!) !== s.fingerprint);
     const blockers = approvalBlockers({ lineCount: saved.length, lines: saved.map((s) => ({ employeeName: s.line.name, issues: s.line.issues })), stale, approverId: p.id, calculatorId: to === "approved" ? run.calculated_by : null, requireSecondPerson: true });
     if (blockers.length) throw new HttpError(409, blockers.join(" "));
@@ -99,25 +116,28 @@ const move = action(z.object({ id: z.uuid(), to: z.enum(["draft", "approved", "l
   await db.query("update pay_runs set status = $2, approved_by = $3, updated_at = now() where id = $1", [id, to, to === "draft" ? null : to === "approved" ? p.id : run.approved_by]);
   await audit("pay_run.moved", { type: "pay_run", id }, { from: run.status, to });
 });
-const rate = action(z.object({ scope: z.enum(["Default", "Role", "Employee"]), personId: z.uuid().nullish().or(z.literal("").transform(() => null)), jobTitle: z.string().trim().max(100).default(""), hourly: z.string(), overtimeMultiplier: z.string().trim().regex(/^([1-5](\.\d{1,2})?)?$/, "Use a number between 1 and 5, such as 1.5").default(""), startsOn: z.iso.date() }), async ({ p, db, audit }, i) => {
+const multiplier = z.string().trim().regex(/^([1-5](\.\d{1,2})?)?$/, "Use a number between 1 and 5, such as 1.5").default("");
+const rate = action(z.object({ nightMultiplier: multiplier, weekendMultiplier: multiplier, holidayMultiplier: multiplier, scope: z.enum(["Default", "Role", "Employee"]), personId: z.uuid().nullish().or(z.literal("").transform(() => null)), jobTitle: z.string().trim().max(100).default(""), hourly: z.string(), overtimeMultiplier: multiplier, startsOn: z.iso.date() }), async ({ p, db, audit }, i) => {
   need(p, "payroll.manage", "payroll");
   needRecentSignIn(p);
   if (i.scope === "Employee" && !i.personId) throw new HttpError(400, "Choose the person");
   if (i.scope === "Role" && !i.jobTitle) throw new HttpError(400, "Give the job title this rate is for");
   if (!/^\d{1,4}(\.\d{1,2})?$/.test(i.hourly.trim())) throw new HttpError(400, "Enter an hourly rate in pounds, for example 13.75");
   const reference = await newReference(db, "pay_rates", "RATE");
-  const { rows } = await db.query("insert into pay_rates (organisation_id, reference, scope, person_id, job_title, hourly_pence, overtime_multiplier, starts_on) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id", [p.organisationId, reference, i.scope, i.scope === "Employee" ? i.personId : null, i.scope === "Role" ? i.jobTitle : null, poundsToPence(i.hourly, "Hourly rate"), i.overtimeMultiplier || null, i.startsOn]);
+  const { rows } = await db.query("insert into pay_rates (organisation_id, reference, scope, person_id, job_title, hourly_pence, overtime_multiplier, starts_on, night_multiplier, weekend_multiplier, holiday_multiplier) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id", [p.organisationId, reference, i.scope, i.scope === "Employee" ? i.personId : null, i.scope === "Role" ? i.jobTitle : null, poundsToPence(i.hourly, "Hourly rate"), i.overtimeMultiplier || null, i.startsOn, i.nightMultiplier || null, i.weekendMultiplier || null, i.holidayMultiplier || null]);
   await audit("pay_rate.created", { type: "pay_rate", id: rows[0].id }, { scope: i.scope, reference });
 });
 export const payrollActions = { "pay.create": create, "pay.recalculate": recalculate, "pay.move": move, "pay.rate": rate };
 
 /** Gross figures for the payroll provider. Available once the run is approved. */
-export const payrollCsv = (p: Principal, id: string) => inTenant(p, async ({ db, audit }) => {
+export const payrollCsv = (p: Principal, id: string, detailed = false) => inTenant(p, async ({ db, audit }) => {
   need(p, "payroll.manage", "payroll");
   const run = await load(db, id);
   if (run.status === "draft") throw new HttpError(409, "Approve the run before exporting it");
   await audit("pay_run.exported", { type: "pay_run", id });
-  return { name: `${run.reference}.csv`, csv: toCsv(["Employee", "Basic hours", "Overtime hours", "Gross pay", "Reimbursements", "Deductions"], (await lines(db, id)).map(({ line: l }) => [l.name, formatHours(l.regularMinutes), formatHours(l.overtimeMinutes), formatPence(l.grossPence), formatPence(l.reimbursementPence), formatPence(l.deductionPence)])) };
+  const all = await lines(db, id);
+  if (detailed) return { name: `${run.reference}-lines.csv`, csv: toCsv(["Employee number", "Employee", "Period start", "Period end", "Element", "Description", "Hours", "Rate", "Multiplier", "Amount"], all.flatMap(({ line: l }) => l.elements.map((e) => [l.employeeNo, l.name, run.period_start, run.period_end, e.code, e.label, e.minutes ? formatHours(e.minutes) : "", e.ratePence ? formatPence(e.ratePence) : "", e.multiplierPercent ? e.multiplierPercent / 100 : "", `${e.kind === "deduction" ? "-" : ""}${formatPence(e.amountPence)}`]))) };
+  return { name: `${run.reference}.csv`, csv: toCsv(["Employee number", "Employee", "Basic hours", "Overtime hours", "Gross pay", "Reimbursements", "Deductions", "Holiday hours built up"], all.map(({ line: l }) => [l.employeeNo, l.name, formatHours(l.regularMinutes), formatHours(l.overtimeMinutes), formatPence(l.grossPence), formatPence(l.reimbursementPence), formatPence(l.deductionPence), l.holidayHours])) };
 });
 export const myStatements = (p: Principal) => inTenant(p, async ({ db }) => (await db.query("select r.id, r.reference, to_char(r.period_start, 'YYYY-MM-DD') as period_start, to_char(r.period_end, 'YYYY-MM-DD') as period_end, (l.line->>'grossPence')::int as gross from pay_lines l join pay_runs r on r.id = l.pay_run_id where l.person_id = $1 and r.status = 'locked' order by r.period_end desc", [p.id])).rows as { id: string; reference: string; period_start: string; period_end: string; gross: number }[]);
 
@@ -146,6 +166,7 @@ export const statementPdf = (p: Principal, runId: string, personId: string) => i
   }
   y -= 6; page.drawLine({ start: { x: 50, y: y + 14 }, end: { x: 545, y: y + 14 }, thickness: 1 });
   for (const [label, amount] of [["Gross pay", row.line.grossPence], ["Reimbursements", row.line.reimbursementPence], ["Agreed deductions", row.line.deductionPence]] as const) { text(label, 50, y, 10.5, bold); right(`£${formatPence(amount)}`, y, bold); y -= 20; }
+  if (row.line.holidayHours) text(`Holiday built up in this period, if your hours are irregular: ${row.line.holidayHours} hours.`, 50, y);
   text("This is not a payslip. It does not include tax, National Insurance, pension or student loan.", 50, y - 16);
   text("Your payslip comes from your employer's payroll provider.", 50, y - 32);
   return pdf.save();

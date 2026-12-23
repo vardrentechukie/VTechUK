@@ -22,6 +22,9 @@ export const personalGrants = [
   ["medical.read", "Medical records"], ["intel.use", "Intelligence"], ["payroll.manage", "Payroll"], ["clients.manage", "Clients and contracts"], ["theo.use", "Theo"],
 ] as const satisfies readonly (readonly [Capability, string])[];
 
+/** These need a second administrator to agree before anyone gets them. */
+export const cleared: readonly string[] = ["medical.read", "intel.use"];
+
 export function capabilitiesFor(role: Role, extra: readonly string[]): Set<Capability> {
   const allowed = new Set<string>(personalGrants.map(([c]) => c));
   return new Set<Capability>([...grants[role], ...(extra.filter((c) => allowed.has(c)) as Capability[])]);

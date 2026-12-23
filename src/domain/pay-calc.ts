@@ -8,7 +8,7 @@ import { AmountError, toMinutes, toPence } from "./payroll-math.ts";
 
 /** `pay` counts towards gross pay. `reimbursement` is paid back to the employee (for example expenses). `deduction` is an agreed or authorised amount taken from pay. */
 export type ElementKind = "pay" | "reimbursement" | "deduction";
-export type ElementCode = "regular" | "overtime" | "allowance" | "expense" | "deduction" | "adjustment";
+export type ElementCode = "regular" | "premium" | "overtime" | "allowance" | "expense" | "deduction" | "adjustment";
 export type Source = { collection: string; id: string; reference: string };
 export type PayElement = {
   id: string;
@@ -25,8 +25,8 @@ export type PayElement = {
 };
 export type Issue = { severity: "blocking" | "warning"; message: string };
 
-export type RateRecord = { id: string; reference: string; scope: string; employeeId: string | null; role: string | null; hourly: unknown; overtimeMultiplier: unknown; from: string; status: string };
-export type ChosenRate = { id: string; reference: string; ratePence: number; overtimePercent: number | null; scope: string; from: string };
+export type RateRecord = { id: string; reference: string; scope: string; employeeId: string | null; role: string | null; hourly: unknown; overtimeMultiplier: unknown; premiums?: { night: unknown; weekend: unknown; holiday: unknown }; from: string; status: string };
+export type ChosenRate = { id: string; reference: string; ratePence: number; overtimePercent: number | null; premiums: { night: number | null; weekend: number | null; holiday: number | null }; scope: string; from: string };
 
 const MAX_MULTIPLIER_PERCENT = 500;
 
@@ -62,7 +62,7 @@ export function pickRate(rates: readonly RateRecord[], person: { id: string; job
   ];
   for (const tier of tiers) {
     const pick = [...tier].sort((a, b) => b.from.localeCompare(a.from) || a.reference.localeCompare(b.reference))[0];
-    if (pick) return { id: pick.id, reference: pick.reference, ratePence: toPence(pick.hourly, `Pay rate ${pick.reference}`), overtimePercent: multiplierPercent(pick.overtimeMultiplier, `Overtime multiplier on ${pick.reference}`), scope: pick.scope, from: pick.from };
+    if (pick) return { id: pick.id, reference: pick.reference, ratePence: toPence(pick.hourly, `Pay rate ${pick.reference}`), overtimePercent: multiplierPercent(pick.overtimeMultiplier, `Overtime multiplier on ${pick.reference}`), premiums: { night: multiplierPercent(pick.premiums?.night, `Night rate on ${pick.reference}`), weekend: multiplierPercent(pick.premiums?.weekend, `Weekend rate on ${pick.reference}`), holiday: multiplierPercent(pick.premiums?.holiday, `Bank holiday rate on ${pick.reference}`) }, scope: pick.scope, from: pick.from };
   }
   return null;
 }
@@ -72,6 +72,8 @@ export type PaidRecord = { id: string; reference: string; label: string; amountP
 export type LineInput = {
   timesheets: readonly TimesheetInput[];
   rate: ChosenRate | null;
+  /** Basic minutes paid at a higher rate. They are part of the basic hours, not on top of them. */
+  premium?: readonly { label: string; percent: number; minutes: number }[];
   allowances: readonly PaidRecord[];
   expenses: readonly PaidRecord[];
   deductions: readonly PaidRecord[];
@@ -102,7 +104,10 @@ export function calculateLine(input: LineInput) {
     if (!input.rate) issues.push({ severity: "blocking", message: "No active pay rate applies to this person. Add a default, role or employee rate in Pay rates." });
     else {
       const rate = input.rate;
-      if (regularMinutes) elements.push({ id: input.newId(), code: "regular", kind: "pay", label: "Basic hours", minutes: regularMinutes, ratePence: rate.ratePence, multiplierPercent: 100, amountPence: amountForMinutes(regularMinutes, rate.ratePence), note: `Timesheets ${sheetRefs}. Rate ${rate.reference}.` });
+      const higher = input.premium ?? [], plain = regularMinutes - higher.reduce((n, x) => n + x.minutes, 0);
+      if (plain < 0) throw new AmountError("More hours at a higher rate than hours worked.");
+      if (plain) elements.push({ id: input.newId(), code: "regular", kind: "pay", label: "Basic hours", minutes: plain, ratePence: rate.ratePence, multiplierPercent: 100, amountPence: amountForMinutes(plain, rate.ratePence), note: `Timesheets ${sheetRefs}. Rate ${rate.reference}.` });
+      for (const x of higher) elements.push({ id: input.newId(), code: "premium", kind: "pay", label: x.label, minutes: x.minutes, ratePence: rate.ratePence, multiplierPercent: x.percent, amountPence: amountForMinutes(x.minutes, rate.ratePence, x.percent), note: `Timesheets ${sheetRefs}. Rate ${rate.reference}.` });
       if (overtimeMinutes) {
         if (rate.overtimePercent === null) issues.push({ severity: "warning", message: `Rate ${rate.reference} has no overtime multiplier, so overtime is paid at the basic rate.` });
         const percent = rate.overtimePercent ?? 100;

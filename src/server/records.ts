@@ -4,7 +4,8 @@ import { z } from "zod";
 import { movesFor, recordStatuses, type RecordStatus } from "@/domain/lifecycle";
 import { nextDueAt } from "@/domain/lone-worker";
 import { acceptedTime, amendRecordInput, createRecordInput, recordTypes, typeDef, type RecordType } from "@/domain/record-input";
-import { timeText } from "@/domain/time";
+import { statementDeclaration } from "@/domain/grading";
+import { timeText, whenText } from "@/domain/time";
 import { action, inTenant, newReference, writeAudit, type Ctx } from "./action";
 import { HttpError, notFoundError, refuse } from "./errors";
 import { notify, peopleCovering } from "./notify";
@@ -13,7 +14,7 @@ import { need, type Principal } from "./principal";
 export type RecordRow = {
   id: string; reference: string; type: RecordType; title: string; body: string; status: RecordStatus; sensitivity: string; priority: "normal" | "high" | "critical";
   site_id: string | null; site_name: string | null; author_id: string; author_name: string; assignee_name: string | null;
-  occurred_at: Date; due_at: Date | null; interval_minutes: number | null; version: number; updated_at: Date; acknowledged_at: Date | null; resolved_at: Date | null;
+  occurred_at: Date; due_at: Date | null; interval_minutes: number | null; version: number; updated_at: Date; data: { discreet?: boolean; grading?: { source: string; information: string; handling: string } }; acknowledged_at: Date | null; resolved_at: Date | null;
 };
 
 /**
@@ -21,8 +22,8 @@ export type RecordRow = {
  * and for medical or intelligence records the personal clearance as well.
  */
 export function visible(p: Principal, first: number): { sql: string; params: unknown[] } {
-  if (p.role === "officer" && !p.can("medical.read") && !p.can("intel.use")) return { sql: `r.author_id = $${first}`, params: [p.id] };
-  const kinds = [...(p.role === "officer" ? [] : ["standard"]), ...(p.can("medical.read") ? ["medical"] : []), ...(p.can("intel.use") ? ["intelligence"] : [])];
+  if (p.role === "officer" && !p.can("medical.read") && !p.intelOpen) return { sql: `r.author_id = $${first}`, params: [p.id] };
+  const kinds = [...(p.role === "officer" ? [] : ["standard"]), ...(p.can("medical.read") ? ["medical"] : []), ...(p.intelOpen ? ["intelligence"] : [])];
   return {
     sql: `(r.author_id = $${first} or (r.sensitivity = any($${first + 1}) and ($${first + 2} or r.site_id is null or r.site_id = any($${first + 3}::uuid[]))))`,
     params: [p.id, kinds, p.role === "administrator", p.siteIds],
@@ -63,12 +64,14 @@ export const recordDetail = (p: Principal, id: string) => inTenant(p, async (ctx
   const record = await loadRecord(db, p, id);
   const versions = (await db.query(`select v.version, v.title, v.body, v.status, v.reason, v.created_at, p.display_name as who from record_versions v left join people p on p.id = v.changed_by where v.record_id = $1 order by v.version desc`, [id])).rows as
     { version: number; title: string; body: string; status: RecordStatus; reason: string; created_at: Date; who: string | null }[];
-  const evidence = (await db.query(`select e.id, e.filename, e.mime, e.size_bytes, e.sha256, e.status, e.created_at, p.display_name as who from evidence e join people p on p.id = e.uploaded_by where e.record_id = $1 and e.status <> 'uploading' order by e.created_at`, [id])).rows as
-    { id: string; filename: string; mime: string; size_bytes: string; sha256: string; status: string; created_at: Date; who: string }[];
+  const evidence = (await db.query(`select e.id, e.exhibit, e.parent_id, e.filename, e.mime, e.size_bytes, e.sha256, e.status, e.created_at, p.display_name as who from evidence e join people p on p.id = e.uploaded_by where e.record_id = $1 and e.status <> 'uploading' order by e.created_at`, [id])).rows as
+    { id: string; exhibit: string; parent_id: string | null; filename: string; mime: string; size_bytes: string; sha256: string; status: string; created_at: Date; who: string }[];
   // Reading someone else's medical or intelligence record is itself recorded.
   if (record.sensitivity !== "standard" && record.author_id !== p.id) await ctx.audit("record.read", { type: "record", id }, { sensitivity: record.sensitivity });
   const response = p.can("live.read") && isAlert(record) ? (await responsesTo(db, [id])).log : [];
-  return { record, response, versions, evidence, moves: movesOn(p, record), mayEdit: mayEdit(p, record) };
+  const v = visible(p, 2);
+  const linked = (await db.query(`${select} where r.id in (select case when a = $1 then b else a end from record_links where a = $1 or b = $1) and ${v.sql} order by r.occurred_at`, [id, ...v.params])).rows as RecordRow[];
+  return { record, linked, response, versions, evidence, moves: movesOn(p, record), mayEdit: mayEdit(p, record) };
 });
 const mayEdit = (p: Principal, r: RecordRow) => p.can("record.amend") || (r.author_id === p.id && (r.status === "draft" || r.status === "rejected"));
 
@@ -81,7 +84,10 @@ function checkSite(p: Principal, siteId: string | null) {
   if (siteId && !p.siteIds.includes(siteId)) throw refuse("You are not assigned to that site");
 }
 
-const create = action(createRecordInput, async ({ p, db, audit }, input) => {
+/** Also used when something else on the platform raises a record, such as a problem found on patrol. Fields left out take their usual defaults. */
+export const createRecord = (ctx: Ctx, input: z.input<typeof createRecordInput>) => makeRecord(ctx, createRecordInput.parse(input));
+const create = action(createRecordInput, (ctx, input) => makeRecord(ctx, input));
+async function makeRecord({ p, db, audit }: Ctx, input: z.output<typeof createRecordInput>) {
   need(p, "record.create");
   const def = typeDef(input.type);
   if ((input.type === "handover" || input.type === "control_note") && !p.can("live.read")) throw refuse();
@@ -98,21 +104,23 @@ const create = action(createRecordInput, async ({ p, db, audit }, input) => {
     const seen = (await db.query("select i.title, s.scanned_at from patrol_scans s join items i on i.id = s.checkpoint_id where s.person_id = $1 and s.scanned_at > now() - interval '12 hours' order by s.scanned_at desc limit 1", [p.id])).rows[0];
     if (seen) body += `\nLast checkpoint: ${seen.title}, ${timeText(seen.scanned_at)}.`;
   }
+  if (input.type === "statement" && input.declaration?.agree) body += `\n\n${statementDeclaration}\n\nSigned: ${input.declaration.name}, ${whenText(now)}`;
+  const data = { ...(input.discreet && input.type === "assistance_request" ? { discreet: true } : {}), ...(input.grading && input.type === "intelligence" ? { grading: input.grading } : {}) };
   const reference = await newReference(db, "records", def.prefix);
   const status: RecordStatus = input.draft && def.initial === "pending" ? "draft" : def.initial;
   const interval = input.type === "lone_worker_check" ? input.checkInMinutes! : null;
   const priority = input.type === "assistance_request" ? "critical" : input.priority;
   await db.query(
-    `insert into records (id, organisation_id, site_id, type, reference, title, body, status, sensitivity, priority, author_id, occurred_at, interval_minutes, due_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-    [input.id, p.organisationId, input.siteId, input.type, reference, input.title, body, status, def.sensitivity ?? "standard", priority, p.id, occurred, interval, interval ? nextDueAt(occurred, interval) : null]);
+    `insert into records (id, organisation_id, site_id, type, reference, title, body, status, sensitivity, priority, author_id, occurred_at, interval_minutes, due_at, data)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+    [input.id, p.organisationId, input.siteId, input.type, reference, input.title, body, status, def.sensitivity ?? "standard", priority, p.id, occurred, interval, interval ? nextDueAt(occurred, interval) : null, JSON.stringify(data)]);
   await saveVersion(db, p.organisationId, p.id, input.id, "Created");
   await audit("record.created", { type: "record", id: input.id }, { reference, type: input.type, occurredAt: occurred, sentLate: now.getTime() - occurred.getTime() > 60_000 });
   const href = `/office/records/${input.id}`;
-  if (input.type === "assistance_request") await notify(db, p.organisationId, await peopleCovering(db, input.siteId, ["controller", "supervisor", "administrator"]), { title: "An officer needs assistance", href: "/control", urgent: true });
+  if (input.type === "assistance_request") await notify(db, p.organisationId, await peopleCovering(db, input.siteId, ["controller", "supervisor", "administrator"]), { title: input.discreet ? "An officer needs discreet assistance: do not ring them" : "An officer needs assistance", href: "/control", urgent: true });
   else if (input.priority === "critical") await notify(db, p.organisationId, (await peopleCovering(db, input.siteId, ["controller", "supervisor"])).filter((id) => id !== p.id), { title: `Critical ${def.label.toLowerCase()} reported`, href, urgent: true });
   return { id: input.id, reference };
-});
+}
 
 /** The lone worker says they are safe: the clock starts again from the time they said it. Repeats and late arrivals never move it backwards. */
 const checkIn = action(z.object({ id: z.uuid(), at: z.iso.datetime().optional() }), async ({ p, db, audit }, { id, at }) => {
@@ -150,6 +158,7 @@ const move = action(z.object({ id: z.uuid(), to: z.enum(recordStatuses), note: z
 const amend = action(amendRecordInput, async ({ p, db, audit }, input) => {
   const r = await loadRecord(db, p, input.id, true);
   if (!mayEdit(p, r)) throw refuse("You cannot amend this record");
+  if (r.body.includes(statementDeclaration)) throw new HttpError(409, "This statement is signed, so it cannot be changed. Write a further statement and link the two.");
   if (r.title === input.title && r.body === input.body) throw new HttpError(400, "Nothing has changed");
   await db.query("update records set title = $2, body = $3, version = version + 1, updated_at = now() where id = $1", [input.id, input.title, input.body]);
   await saveVersion(db, p.organisationId, p.id, input.id, input.reason);
@@ -224,7 +233,24 @@ const acceptHandover = action(z.object({ id: z.uuid() }), async ({ p, db, audit 
   await saveVersion(db, p.organisationId, p.id, id, "Handover accepted");
   await audit("handover.accepted", { type: "record", id });
 });
-export const recordActions = { "handover.accept": acceptHandover, "record.create": create, "record.checkIn": checkIn, "record.move": move, "record.amend": amend, "record.take": take, "record.respond": respond, "dispatch.send": dispatch, "dispatch.move": dispatchMove };
+/** Ties two records together. Each person still sees only the ones they are allowed to. */
+const link = action(z.object({ id: z.uuid(), reference: z.string().trim().toUpperCase().min(5, "Enter the other record's reference") }), async ({ p, db, audit }, i) => {
+  if (p.role === "officer") throw refuse();
+  await loadRecord(db, p, i.id);
+  const other = (await db.query("select id from records where reference = $1", [i.reference])).rows[0];
+  if (!other) throw notFoundError("That reference");
+  await loadRecord(db, p, other.id);
+  if (other.id === i.id) throw new HttpError(400, "That is this record");
+  await db.query("insert into record_links (organisation_id, a, b, created_by) values ($1, least($2::uuid, $3::uuid), greatest($2::uuid, $3::uuid), $4) on conflict do nothing", [p.organisationId, i.id, other.id, p.id]);
+  await audit("record.linked", { type: "record", id: i.id }, { to: i.reference });
+});
+/** Opens intelligence for 30 minutes. The reason is kept, along with every search and every entry opened. */
+const openIntel = action(z.object({ reason: z.string().trim().min(10, "Say why you need it, in a sentence").max(500) }), async ({ p, db, audit }, { reason }) => {
+  need(p, "intel.use", "intelligence");
+  await db.query("insert into intel_access (organisation_id, person_id, reason, expires_at) values ($1, $2, $3, now() + interval '30 minutes')", [p.organisationId, p.id, reason]);
+  await audit("intel.opened", undefined, { reason });
+});
+export const recordActions = { "record.link": link, "intel.open": openIntel, "handover.accept": acceptHandover, "record.create": create, "record.checkIn": checkIn, "record.move": move, "record.amend": amend, "record.take": take, "record.respond": respond, "dispatch.send": dispatch, "dispatch.move": dispatchMove };
 export const isRecordType = (t: string | undefined): t is RecordType => !!t && (recordTypes as readonly string[]).includes(t);
 
 /**

@@ -26,6 +26,7 @@
     "firebase": "^12.0.0",
     "firebase-admin": "^14.7.0",
     "idb": "^8.0.4",
+    "jsqr": "^1.4.0",
     "lucide-react": "^1.95.0",
     "next": "16.5.0",
     "pdf-lib": "^1.17.1",
@@ -35,6 +36,7 @@
     "react-dom": "19.3.1",
     "server-only": "^0.0.1",
     "web-push": "^4.0.0",
+    "yazl": "^3.3.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -44,6 +46,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/web-push": "^3.6.4",
+    "@types/yazl": "^3.3.1",
     "playwright-core": "^1.66.1",
     "typescript": "^5.6.0"
   }

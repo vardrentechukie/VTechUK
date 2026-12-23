@@ -1,0 +1,15 @@
+import type { Metadata } from "next";
+import { addDays, dateText, hoursText, localParts } from "@/domain/time";
+import { Empty, Head, Panel, pounds } from "@/components/ui";
+import { orNotFound } from "@/server/page";
+import { signedIn } from "@/server/principal";
+import { delivery } from "@/server/reports";
+export const metadata: Metadata = { title: "Delivery" };
+export default async function Delivery({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
+  const p = await signedIn(), q = await searchParams, today = localParts(new Date()).date, good = (v?: string) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : null);
+  const to = good(q.to) ?? addDays(today, -1), asked = good(q.from) ?? addDays(to, -27), from = asked > to || asked < addDays(to, -366) ? addDays(to, -27) : asked;
+  const rows = await orNotFound(delivery(p, from, to)), short = rows.filter((r) => r.contracted && r.delivered < r.contracted).length;
+  return <><Head title="Delivery">{dateText(from)} to {dateText(to)}. {rows.length ? (short ? `${short} of ${rows.length} under contracted hours.` : "Every contract has its hours.") : ""}</Head><div className="page"><form className="filters" method="get"><label htmlFor="f">From</label><input id="f" className="input" type="date" name="from" defaultValue={from} /><label htmlFor="t">to</label><input id="t" className="input" type="date" name="to" defaultValue={to} /><button className="btn">Show</button></form>
+    <Panel flush>{rows.length ? <div className="scroll"><table><thead><tr><th>Site</th><th className="num">Contracted</th><th className="num">Planned</th><th className="num">Delivered</th><th className="num">Shifts covered</th><th className="num">Checkpoint visits</th><th className="num">Charge</th></tr></thead><tbody>{rows.map((r) => <tr key={r.siteId}><td className="strong">{r.site}<div className="small muted" style={{ fontWeight: 400 }}>{r.client}</div></td><td className="num">{r.contracted ? hoursText(r.contracted) : "Not set"}</td><td className="num">{hoursText(r.planned)}</td><td className="num">{hoursText(r.delivered)}{r.contracted > 0 && <div className={`small ${r.delivered < r.contracted ? "strong" : "muted"}`}>{r.delivered < r.contracted ? `${hoursText(r.contracted - r.delivered)} short` : "Met"}</div>}</td><td className="num">{r.filled === null ? "None due" : `${r.filled}%`}{r.fillTarget !== null && <div className="small muted">Target {r.fillTarget}%</div>}</td><td className="num">{r.visits}{r.visitTarget !== null && <div className="small muted">Target {r.visitTarget}</div>}</td><td className="num">{r.chargePence === null ? "Not set" : pounds(r.chargePence)}</td></tr>)}</tbody></table></div> : <Empty>Add a contract with a site and weekly hours to see delivery here.</Empty>}</Panel>
+    <p className="small muted">Delivered hours are from finished shifts, without unpaid breaks. The charge is delivered hours at the contract rate, before VAT. If a site has more than one contract, targets and charges are left out because hours cannot be split between them.</p></div></>;
+}

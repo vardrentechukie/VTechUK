@@ -1,5 +1,5 @@
 import "server-only";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import { Readable } from "node:stream";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -7,17 +7,21 @@ import { action, inTenant, limit, writeAudit } from "./action";
 import { withTenant } from "./db";
 import { HttpError, notFoundError, refuse } from "./errors";
 import { notify, peopleCovering } from "./notify";
+import { whenText } from "@/domain/time";
 import { need, needRecentSignIn, type Principal } from "./principal";
 import { loadRecord } from "./records";
 import { siteReport, type SiteReport } from "./reports";
-import { acceptUpload, acceptedTypes, documentTypes, fingerprint, maxBytes, readFile, uploadTarget } from "./storage";
+import { checkFile } from "./packs";
+import { canWatermark, watermark } from "./pdf";
+import { sendOutbox } from "./outbox";
+import { acceptUpload, acceptedTypes, documentTypes, maxBytes, readFile, uploadTarget } from "./storage";
 
 const fileInput = { id: z.uuid(), filename: z.string().trim().min(1).max(200).transform((n) => n.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_")), size: z.number().int().min(1).max(maxBytes, "Files can be up to 500 MB"), sha256: z.string().regex(/^[0-9a-f]{64}$/) };
 const custody = (db: PoolClient, org: string, id: string, actor: string | null, what: string, detail = "") =>
   db.query("insert into custody_events (organisation_id, evidence_id, actor_id, action, detail) values ($1, $2, $3, $4, $5)", [org, id, actor, what, detail]);
 
 /** Step one: the device says what it is about to send, including its SHA-256. */
-const begin = action(z.object({ ...fileInput, recordId: z.uuid(), mime: z.enum(acceptedTypes, "That type of file is not accepted") }), async ({ p, db }, i) => {
+const begin = action(z.object({ ...fileInput, recordId: z.uuid(), /** Set for a working copy, such as a picture with a face covered. The original is never touched. */ parentId: z.uuid().nullish(), mime: z.enum(acceptedTypes, "That type of file is not accepted") }), async ({ p, db }, i) => {
   if (!p.has("evidence")) throw refuse();
   const record = await loadRecord(db, p, i.recordId);
   if (record.author_id !== p.id && !p.can("evidence.manage") && !p.can("live.manage")) throw refuse();
@@ -25,7 +29,23 @@ const begin = action(z.object({ ...fileInput, recordId: z.uuid(), mime: z.enum(a
   if (old && (old.uploaded_by !== p.id || old.sha256 !== i.sha256)) throw new HttpError(409, "That already exists.");
   if (old?.status === "verified") return { done: true };
   const key = `${p.organisationId}/${i.recordId}/${i.id}`;
-  if (!old) await db.query("insert into evidence (id, organisation_id, record_id, filename, mime, size_bytes, sha256, object_key, uploaded_by) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [i.id, p.organisationId, i.recordId, i.filename, i.mime, i.size, i.sha256, key, p.id]);
+  if (!old) {
+    let exhibit: string;
+    if (i.parentId) {
+      need(p, "evidence.manage");
+      const parent = (await db.query("select exhibit, parent_id from evidence where id = $1 and record_id = $2 and status = 'verified'", [i.parentId, i.recordId])).rows[0];
+      if (!parent || parent.parent_id) throw new HttpError(409, "Make working copies from the original");
+      exhibit = `${parent.exhibit} copy ${(await db.query("select count(*)::int + 1 as n from evidence where parent_id = $1", [i.parentId])).rows[0].n}`;
+    } else {
+      // The usual form: the initials of the person producing it, then a number that is theirs alone.
+      await db.query("select pg_advisory_xact_lock(hashtext($1))", [`exhibit${p.id}`]);
+      const letters = p.name.split(/\s+/).map((w) => w[0]).join("").toUpperCase().slice(0, 3);
+      let n = (await db.query("select count(*)::int + 1 as n from evidence where uploaded_by = $1 and parent_id is null", [p.id])).rows[0].n;
+      while ((await db.query("select 1 from evidence where exhibit = $1", [`${letters}/${n}`])).rowCount) n += 1;
+      exhibit = `${letters}/${n}`;
+    }
+    await db.query("insert into evidence (id, organisation_id, record_id, filename, mime, size_bytes, sha256, object_key, uploaded_by, exhibit, parent_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)", [i.id, p.organisationId, i.recordId, i.filename, i.mime, i.size, i.sha256, key, p.id, exhibit, i.parentId ?? null]);
+  }
   return { upload: await uploadTarget(key, i.mime, i.size, `/api/files/local/${i.id}`) };
 });
 
@@ -38,6 +58,7 @@ export async function completeEvidence(p: Principal, id: string): Promise<void> 
   await inTenant(p, async ({ db, audit }) => {
     const changed = await db.query("update evidence set status = $2 where id = $1 and status = 'uploading'", [id, problem ? "failed" : "verified"]);
     if (!changed.rowCount) return;
+    if (!problem && e.parent_id) await custody(db, p.organisationId, e.parent_id, p.id, "Working copy made", e.exhibit);
     await custody(db, p.organisationId, id, p.id, problem ? "Refused" : "Received and verified", problem ?? `SHA-256 ${e.sha256}`);
     await audit(problem ? "evidence.refused" : "evidence.received", { type: "record", id: e.record_id }, { evidenceId: id, filename: e.filename, problem });
   });
@@ -49,13 +70,14 @@ export const evidenceDetail = (p: Principal, id: string) => inTenant(p, async ({
   if (!e || !p.has("evidence")) throw notFoundError("That evidence");
   const record = await loadRecord(db, p, e.record_id);
   const history = (await db.query("select c.action, c.detail, c.created_at, u.display_name as who from custody_events c left join people u on u.id = c.actor_id where c.evidence_id = $1 order by c.id desc", [id])).rows as { action: string; detail: string; created_at: Date; who: string | null }[];
-  return { evidence: e as { id: string; filename: string; mime: string; size_bytes: string; sha256: string; status: string; created_at: Date; who: string; object_key: string }, record, history };
+  const copies = (await db.query("select id, exhibit, filename from evidence where parent_id = $1 and status = 'verified' order by created_at", [id])).rows as { id: string; exhibit: string; filename: string }[];
+  return { copies, evidence: e as { id: string; exhibit: string; parent_id: string | null; last_verified_at: Date | null; filename: string; mime: string; size_bytes: string; sha256: string; status: string; created_at: Date; who: string; object_key: string }, record, history };
 });
 export const listEvidence = (p: Principal) => inTenant(p, async ({ db }) => {
   need(p, "evidence.manage", "evidence");
-  return (await db.query(`select e.id, e.filename, e.size_bytes, e.status, e.created_at, u.display_name as who, r.reference, r.id as record_id from evidence e join people u on u.id = e.uploaded_by join records r on r.id = e.record_id
+  return (await db.query(`select e.id, e.exhibit, e.filename, e.size_bytes, e.status, e.created_at, u.display_name as who, r.reference, r.id as record_id from evidence e join people u on u.id = e.uploaded_by join records r on r.id = e.record_id
     where e.status <> 'uploading' and (r.sensitivity = 'standard' or (r.sensitivity = 'medical' and $1) or (r.sensitivity = 'intelligence' and $2)) and ($3 or r.site_id is null or r.site_id = any($4::uuid[])) order by e.created_at desc limit 300`,
-    [p.can("medical.read"), p.can("intel.use"), p.role === "administrator", p.siteIds])).rows as { id: string; filename: string; size_bytes: string; status: string; created_at: Date; who: string; reference: string; record_id: string }[];
+    [p.can("medical.read"), p.intelOpen, p.role === "administrator", p.siteIds])).rows as { id: string; exhibit: string; filename: string; size_bytes: string; status: string; created_at: Date; who: string; reference: string; record_id: string }[];
 });
 export async function openEvidence(p: Principal, id: string) {
   const { evidence: e } = await evidenceDetail(p, id);
@@ -67,11 +89,7 @@ export async function openEvidence(p: Principal, id: string) {
 export async function verifyEvidence(p: Principal, id: string): Promise<{ intact: boolean }> {
   const { evidence: e } = await evidenceDetail(p, id);
   need(p, "evidence.manage");
-  const intact = await fingerprint("evidence", e.object_key).then((f) => f.sha256 === e.sha256, () => false);
-  await inTenant(p, async ({ db, audit }) => {
-    await custody(db, p.organisationId, id, p.id, intact ? "Integrity check passed" : "INTEGRITY CHECK FAILED");
-    if (!intact) { await audit("evidence.integrity_failed", { type: "evidence", id }); await notify(db, p.organisationId, await peopleCovering(db, null, ["administrator"]), { title: "An evidence file failed its integrity check", href: `/office/evidence/${id}`, urgent: true }); }
-  });
+  const intact = await checkFile(p.organisationId, p.id, e);
   return { intact };
 }
 /** Files are only ever offered as downloads (or shown, for images, inside a sandbox), so an uploaded file can never run in our pages. */
@@ -157,22 +175,25 @@ export const openDocument = (p: Principal, id: string, version?: number) => inTe
 
 // ---------------------------------------------------------------- Sharing outside the organisation
 const hashToken = (secret: string) => createHash("sha256").update(secret).digest("hex");
-export type ShareRow = { id: string; kind: string; label: string; recipient: string; reason: string; days: number; status: string; expires_at: Date | null; opened_count: number; requested_by: string; requester: string; decider: string | null; created_at: Date };
+export type ShareRow = { id: string; kind: string; target_id: string; snapshot: SiteReport | null; label: string; recipient: string; recipient_email: string; watermark: boolean; reason: string; days: number; status: string; expires_at: Date | null; opened_count: number; requested_by: string; requester: string; decider: string | null; created_at: Date };
 export const listShares = (p: Principal) => inTenant(p, async ({ db }) => {
   if (!p.can("evidence.manage") && !p.can("documents.manage")) throw refuse();
   return (await db.query<ShareRow>("select s.*, a.display_name as requester, b.display_name as decider from shares s join people a on a.id = s.requested_by left join people b on b.id = s.decided_by where $1 or s.requested_by = $2 or s.kind <> 'evidence' order by s.created_at desc limit 200", [p.can("evidence.manage"), p.id])).rows;
 });
-const request = action(z.object({ kind: z.enum(["evidence", "document", "site_report"]), targetId: z.uuid(), recipient: z.string().trim().min(3, "Say who it is for").max(200), reason: z.string().trim().min(5, "Say why it is being shared").max(500), days: z.coerce.number().int().min(1).max(30), from: z.iso.date().optional(), to: z.iso.date().optional() }), async ({ p, db, audit }, i) => {
+const request = action(z.object({ kind: z.enum(["evidence", "document", "site_report"]), targetId: z.uuid(), recipient: z.string().trim().min(3, "Say who it is for").max(200), recipientEmail: z.email("Enter their email address").transform((e) => e.toLowerCase()), watermark: z.coerce.boolean().default(false), reason: z.string().trim().min(5, "Say why it is being shared").max(500), days: z.coerce.number().int().min(1).max(30), from: z.iso.date().optional(), to: z.iso.date().optional() }), async ({ p, db, audit }, i) => {
   let label: string, snapshot: SiteReport | null = null;
   if (i.kind === "evidence") {
     need(p, "evidence.manage", "evidence");
-    const e = (await db.query("select filename, record_id, status from evidence where id = $1", [i.targetId])).rows[0];
+    const e = (await db.query("select filename, exhibit, mime, size_bytes, record_id, status from evidence where id = $1", [i.targetId])).rows[0];
     if (!e || e.status !== "verified") throw notFoundError("That evidence");
-    label = `${e.filename} (${(await loadRecord(db, p, e.record_id)).reference})`;
+    if (i.watermark && !canWatermark(e.mime, Number(e.size_bytes))) throw new HttpError(400, "Only PDF, PNG and JPEG files up to 40 MB can carry a watermark");
+    label = `${e.exhibit} ${e.filename} (${(await loadRecord(db, p, e.record_id)).reference})`;
   } else if (i.kind === "document") {
     need(p, "documents.manage", "documents");
     const d = await loadDocument(db, p, i.targetId);
     if (d.status !== "published") throw new HttpError(409, "Only a published document can be shared");
+    const v = (await db.query("select mime, size_bytes from document_versions where document_id = $1 and version = $2", [i.targetId, d.current_version])).rows[0];
+    if (i.watermark && !canWatermark(v.mime, Number(v.size_bytes))) throw new HttpError(400, "Only PDF, PNG and JPEG files up to 40 MB can carry a watermark");
     label = d.title;
   } else {
     need(p, "reports.read");
@@ -181,7 +202,7 @@ const request = action(z.object({ kind: z.enum(["evidence", "document", "site_re
     snapshot = await siteReport(db, i.targetId, i.from, i.to);
     label = `${snapshot.site}: ${i.from} to ${i.to}`;
   }
-  const { rows } = await db.query("insert into shares (organisation_id, kind, target_id, label, snapshot, recipient, reason, days, requested_by) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id", [p.organisationId, i.kind, i.targetId, label, snapshot && JSON.stringify(snapshot), i.recipient, i.reason, i.days, p.id]);
+  const { rows } = await db.query("insert into shares (organisation_id, kind, target_id, label, snapshot, recipient, reason, days, requested_by, recipient_email, watermark) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id", [p.organisationId, i.kind, i.targetId, label, snapshot && JSON.stringify(snapshot), i.recipient, i.reason, i.days, p.id, i.recipientEmail, i.watermark]);
   await audit("share.requested", { type: "share", id: rows[0].id }, { kind: i.kind, label, recipient: i.recipient, reason: i.reason });
   await notify(db, p.organisationId, (await peopleCovering(db, null, ["administrator", "supervisor"])).filter((id) => id !== p.id), { title: "A request to share outside the organisation needs a decision", href: "/office/sharing" });
   return { id: rows[0].id };
@@ -209,29 +230,78 @@ const decide = action(z.object({ id: z.uuid(), to: z.enum(["approved", "refused"
   await db.query("update shares set status = 'approved', decided_by = $2, token_hash = $3, expires_at = now() + make_interval(days => days) where id = $1", [id, p.id, hashToken(secret)]);
   await audit("share.approved", { type: "share", id }, { recipient: s.recipient, days: s.days });
   if (s.kind === "evidence") await custody(db, p.organisationId, s.target_id, p.id, "Shared outside the organisation", `To ${s.recipient}. ${s.reason}`);
+  const link = `/share/${p.organisationId}.${secret}`;
+  await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [p.organisationId, JSON.stringify({ to: s.recipient_email, subject: `${p.organisationName} has shared something with you`, text: `It is available for ${s.days} day${s.days === 1 ? "" : "s"}. When you open the link, we will email you a code to confirm it is you.`, link: `${process.env.PUBLIC_URL ?? ""}${link}` })]);
   // Shown once. Only its hash is kept.
-  return { link: `/share/${p.organisationId}.${secret}` };
+  return { link };
 });
 
-/** What the holder of a link sees. Every wrong, expired or revoked link gets the same answer. */
-export async function openShare(token: string, ip: string, download: boolean) {
+type OpenShare = { id: string; kind: string; target_id: string; label: string; snapshot: SiteReport | null; recipient: string; recipient_email: string; watermark: boolean; expires_at: Date; legal_name: string };
+/** The share behind a link, if the link still works. */
+async function shareFor<T>(token: string, ip: string, work: (db: PoolClient, s: OpenShare, org: string) => Promise<T>): Promise<T | null> {
   await limit(`share:${ip}`, 60, 300);
   const [org, secret] = token.split(".");
   if (!z.uuid().safeParse(org).success || !secret) return null;
   return withTenant(org, async (db) => {
     const s = (await db.query("select s.*, o.legal_name from shares s join organisations o on o.id = s.organisation_id where s.token_hash = $1 and s.status = 'approved' and s.expires_at > now() and o.status = 'active'", [hashToken(secret)])).rows[0];
-    if (!s) return null;
+    return s ? work(db, s, org) : null;
+  });
+}
+const maskEmail = (e: string) => e.replace(/^(.).*(@.*)$/, "$1\u2026$2");
+export const shareCookie = "vardren_share";
+/** Emails a six-digit code to the person it was meant for. A forwarded link is no use without their mailbox. */
+export async function sendShareCode(token: string, ip: string): Promise<{ sent: boolean }> {
+  const org = await shareFor(token, ip, async (db, s, org) => {
+    const recent = (await db.query("select count(*)::int as n from share_codes where share_id = $1 and created_at > now() - interval '15 minutes'", [s.id])).rows[0].n;
+    if (recent >= 3) throw new HttpError(429, "Too many codes have been sent. Wait 15 minutes and try again.");
+    const code = String(randomInt(1_000_000)).padStart(6, "0");
+    await db.query("insert into share_codes (organisation_id, share_id, code_hash, expires_at) values ($1, $2, $3, now() + interval '10 minutes')", [org, s.id, hashToken(s.id + code)]);
+    await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [org, JSON.stringify({ to: s.recipient_email, subject: `Your code is ${code}`, text: `Use ${code} to open what ${s.legal_name} has shared with you. It works for 10 minutes. If you did not ask for it, ignore this email.`, link: "", once: true })]);
+    return org;
+  });
+  if (org) await sendOutbox(org).catch((error) => console.error("share code will be sent by the next job", error));
+  return { sent: true };
+}
+export async function enterShareCode(token: string, ip: string, code: string): Promise<string> {
+  const wrong = new HttpError(403, "That code is not right, or has run out. Ask for a new one.");
+  // The attempt is counted in its own step, so a wrong code is never undone along with the refusal.
+  const good = await shareFor(token, ip, async (db, s, org) => {
+    const c = (await db.query("update share_codes set attempts = attempts + 1 where id = (select id from share_codes where share_id = $1 and used_at is null order by id desc limit 1) and expires_at > now() returning id, code_hash, attempts", [s.id])).rows[0];
+    if (!c || c.attempts > 5 || c.code_hash !== hashToken(s.id + code)) return null;
+    await db.query("update share_codes set used_at = now() where id = $1", [c.id]);
+    const session = randomBytes(32).toString("base64url");
+    await db.query("insert into share_sessions (token_hash, organisation_id, share_id, expires_at) values ($1, $2, $3, now() + interval '2 hours')", [hashToken(session), org, s.id]);
+    await writeAudit(db, org, null, "share.confirmed", { type: "share", id: s.id }, { recipient: s.recipient_email });
+    return session;
+  });
+  if (!good) throw wrong;
+  return good;
+}
+/** What the confirmed recipient sees. Every wrong, expired or stopped link gets the same answer. */
+export async function openShare(token: string, ip: string, session: string | undefined, download: boolean) {
+  const found = await shareFor(token, ip, async (db, s, org) => {
+    const base = { label: s.label, kind: s.kind, organisation: s.legal_name, expires: s.expires_at, watermark: s.watermark, email: maskEmail(s.recipient_email) };
+    const ok = session && (await db.query("select 1 from share_sessions where token_hash = $1 and share_id = $2 and expires_at > now()", [hashToken(session), s.id])).rowCount;
+    if (!ok) return { ...base, label: "", confirmed: false as const, report: null, file: null, mark: "" };
     await db.query("update shares set opened_count = opened_count + 1 where id = $1", [s.id]);
     await writeAudit(db, org, null, download ? "share.downloaded" : "share.opened", { type: "share", id: s.id });
-    const base = { label: s.label as string, kind: s.kind as string, organisation: s.legal_name as string, expires: s.expires_at as Date, report: s.snapshot as SiteReport | null };
-    if (s.kind === "site_report" || !download) return { ...base, file: null };
+    const out = { ...base, confirmed: true as const, report: s.snapshot, file: null as null | { bucket: "evidence" | "documents"; key: string; name: string; mime: string }, mark: `${s.recipient_email}  ${whenText(new Date())}` };
+    if (s.kind === "site_report" || !download) return out;
     if (s.kind === "evidence") {
       const e = (await db.query("select * from evidence where id = $1", [s.target_id])).rows[0];
-      await custody(db, org, e.id, null, "Downloaded through a shared link", `By ${s.recipient}`);
-      return { ...base, file: fileResponse("evidence", e.object_key, e.filename, e.mime) };
+      await custody(db, org, e.id, null, "Downloaded through a shared link", `By ${s.recipient_email}${s.watermark ? ", marked copy" : ", original"}`);
+      return { ...out, file: { bucket: "evidence" as const, key: e.object_key, name: e.filename, mime: e.mime } };
     }
     const v = (await db.query("select v.* from document_versions v join documents d on d.id = v.document_id and d.current_version = v.version where d.id = $1 and d.status = 'published'", [s.target_id])).rows[0];
-    return v ? { ...base, file: fileResponse("documents", v.object_key, v.filename, v.mime) } : null;
+    return v ? { ...out, file: { bucket: "documents" as const, key: v.object_key, name: v.filename, mime: v.mime } } : null;
   });
+  if (!found) return null;
+  const f = found.file;
+  if (!f) return { ...found, response: null };
+  if (!found.watermark) return { ...found, response: fileResponse(f.bucket, f.key, f.name, f.mime) };
+  const chunks: Buffer[] = [];
+  for await (const c of readFile(f.bucket, f.key)) chunks.push(c as Buffer);
+  const marked = await watermark(Buffer.concat(chunks), f.mime, found.mark).catch(() => { throw new HttpError(409, "This file could not be marked. Ask the sender to share it another way."); });
+  return { ...found, response: new Response(Buffer.from(marked), { headers: { "content-type": "application/pdf", "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(f.name.replace(/\.\w+$/, "") + ".pdf")}`, "cache-control": "private, no-store" } }) };
 }
 export const evidenceActions = { "evidence.begin": begin, "document.create": documentCreate, "document.begin": documentBegin, "document.move": documentMove, "document.sign": sign, "share.request": request, "share.decide": decide };

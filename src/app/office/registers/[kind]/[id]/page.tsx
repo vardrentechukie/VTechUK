@@ -1,15 +1,25 @@
-import { daysUntil } from "@/domain/register-kinds";
-import { dateText, whenText } from "@/domain/time";
+import { daysUntil, kindDef, plain } from "@/domain/register-kinds";
+import { dateText, timeText, whenText } from "@/domain/time";
 import { ActButton, ActionForm } from "@/components/form";
+import { IntelReason } from "@/components/intel-reason";
 import { kindFields } from "@/components/kind-fields";
-import { Head, Panel, State } from "@/components/ui";
+import { Empty, Head, Panel, State } from "@/components/ui";
 import { orNotFound } from "@/server/page";
 import { signedIn } from "@/server/principal";
-import { itemDetail } from "@/server/registers";
-export default async function Item({ params }: { params: Promise<{ id: string }> }) {
-  const p = await signedIn(), { item: i, kind: k, versions, manage, moves } = await orNotFound(itemDetail(p, (await params).id));
+import { historyKinds, itemDetail, itemExtras, mayManage } from "@/server/registers";
+export default async function Item({ params }: { params: Promise<{ kind: string; id: string }> }) {
+  const p = await signedIn(), q = await params, def = kindDef(q.kind);
+  if (def?.group === "Intelligence" && mayManage(p, def) && !p.intelOpen) return <><Head title={def.plural} /><div className="page"><IntelReason /></div></>;
+  const { item: i, kind: k, versions, manage, moves } = await orNotFound(itemDetail(p, q.id));
+  const x = manage ? await itemExtras(p, i) : null, sc = x?.screening;
   return <><Head title={i.title} code={i.reference}>{k.label}{i.person_name && ` for ${i.person_name}`}{i.site_name && ` at ${i.site_name}`}.</Head><div className="page"><div className="split"><div className="stack">
-    <Panel title="Details"><dl className="facts">{k.fields.map((f) => i.data[f.key] !== undefined && <div key={f.key} style={{ display: "contents" }}><dt>{f.label}</dt><dd className={f.type === "long" ? "pre" : ""}>{f.type === "date" ? dateText(String(i.data[f.key])) : i.data[f.key]}</dd></div>)}{k.expiry && <><dt>{k.expiry}</dt><dd>{i.expires_on ? dateText(i.expires_on) : "Not set"}</dd></>}</dl></Panel>
+    <Panel title="Details"><dl className="facts">{k.fields.map((f) => i.data[f.key] !== undefined && <div key={f.key} style={{ display: "contents" }}><dt>{f.label}</dt><dd className={f.type === "long" || f.key === "questions" ? "pre" : ""}>{f.type === "date" ? dateText(String(i.data[f.key])) : plain(f, i.data[f.key])}</dd></div>)}{k.expiry && <><dt>{k.expiry}</dt><dd>{i.expires_on ? dateText(i.expires_on) : "Not set"}</dd></>}</dl></Panel>
+    {x?.uncovered && <Panel title="Shifts in that time" flush>{x.uncovered.length ? <ul className="list">{x.uncovered.map((s) => <li key={s.id}><span>{s.site}<span className="small muted" style={{ display: "block" }}>{whenText(s.starts_at)} to {timeText(s.ends_at)}</span></span><a className="btn soft small" href={`/office/shifts/${s.id}`}>Find cover</a></li>)}</ul> : <Empty>They have no shifts planned in that time.</Empty>}</Panel>}
+    {x?.readers && <Panel title={`Read by ${x.readers.filter((r) => r.read_at).length} of ${x.readers.length}`} flush>{x.readers.length ? <ul className="list">{x.readers.map((r) => <li key={r.name}><span>{r.name}</span><span className={r.read_at ? "small muted" : "state warn"}>{r.read_at ? whenText(r.read_at) : "Not read"}</span></li>)}</ul> : <Empty>No officers cover this site.</Empty>}</Panel>}
+    {sc && <Panel title="Five-year history"><div className="stack"><p className="muted">From {dateText(sc.from)} to {dateText(sc.to)}. Every stretch of more than 31 days has to be accounted for and checked.</p>
+      {sc.gaps.map((g) => <p key={g.from} className="note bad"><strong>{g.days} days not accounted for:</strong> {dateText(g.from)} to {dateText(g.to)}</p>)}{!sc.gaps.length && <p className="note good">No gaps of more than 31 days.</p>}
+      {sc.entries.map((e) => <div key={e.id} className="row between"><span><strong>{e.activity}</strong>: {e.detail}<span className="small muted" style={{ display: "block" }}>{dateText(e.from)} to {dateText(e.to)}{e.verified_at && `. Checked by ${e.verifier}, ${whenText(e.verified_at)}`}</span></span>{i.status !== "cleared" && <div className="row">{!e.verified_at && i.person_id !== p.id && <ActButton target={{ action: "screening.mark" }} input={{ itemId: i.id, id: e.id, to: "verified" }} label="Mark as checked" tone="small" confirm="This records that you have seen proof of it, such as a reference or a letter." />}<ActButton target={{ action: "screening.mark" }} input={{ itemId: i.id, id: e.id, to: "removed" }} label="Remove" tone="quiet small" /></div>}</div>)}
+      {["open", "limited", "expired"].includes(i.status) && <details><summary>Add to the history</summary><ActionForm two target={{ action: "screening.add" }} extra={{ itemId: i.id }} submit="Add" saved="Added" fields={[{ name: "from", label: "From", type: "date", required: true }, { name: "to", label: "To", type: "date", required: true }, { name: "activity", label: "What", type: "select", required: true, options: historyKinds.map((h) => ({ value: h, label: h })) }, { name: "detail", label: "Employer, school or explanation", required: true, hint: "Keep health, credit and criminal record details out of here." }]} /></details>}</div></Panel>}
     <Panel title="History"><ul className="history">{versions.map((v) => <li key={v.version}><strong>{v.who ?? "Vardren"}</strong> <span className="muted">{whenText(v.created_at)}, version {v.version}</span><div>{v.reason}</div></li>)}</ul></Panel></div>
     <div className="stack"><Panel><div className="stack"><div><State is={i.status === "valid" && i.expires_on && daysUntil(i.expires_on, new Date()) < 0 ? "expired" : i.status} kind={k} /></div>{moves.map((m) => <ActButton key={m.to} target={{ action: "item.move" }} input={{ id: i.id, to: m.to }} label={m.label} confirm={m.confirm} tone={k.statuses.find((s) => s.id === m.to)?.tone === "good" ? "" : "quiet"} />)}</div></Panel>
       {manage && i.status !== "paid" && <Panel><details><summary>Change the details</summary><ActionForm key={i.version} target={{ action: "item.update" }} extra={{ id: i.id }} submit="Save change" fields={[...kindFields({ ...k, person: false, site: false }, { data: i.data, expires: i.expires_on }), { name: "reason", label: "Why is it being changed?", required: true }]} /></details></Panel>}</div></div></div></>;

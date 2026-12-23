@@ -2,10 +2,14 @@ import "server-only";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { daysUntil, dataSchema, kindDef, registerKinds, type RegisterKindDef } from "@/domain/register-kinds";
+import { historyGaps, historyStarts } from "@/domain/screening";
+import { addDays, fromLondon } from "@/domain/time";
 import { action, inTenant, newReference, parse, writeAudit } from "./action";
 import { HttpError, notFoundError, refuse } from "./errors";
 import { notify, peopleCovering } from "./notify";
 import type { Principal } from "./principal";
+
+export const historyKinds = ["Employment", "Self-employment", "Education", "Unemployed", "Travel or time abroad", "Caring for someone", "Other"] as const;
 
 export type ItemRow = {
   id: string; kind: string; reference: string; title: string; data: Record<string, string | number>; status: string; site_id: string | null; site_name: string | null;
@@ -17,6 +21,10 @@ export const mayOpen = (p: Principal, k: RegisterKindDef) => (!k.module || p.has
 /** Kinds shown in the office rail: only what this person manages. */
 export const managedKinds = (p: Principal) => registerKinds.filter((k) => mayManage(p, k));
 
+/** Clearance is not enough on its own: the person must have said why, in the last 30 minutes. */
+function intelGate(p: Principal, k: RegisterKindDef) {
+  if (k.group === "Intelligence" && !p.intelOpen) throw new HttpError(403, "Say why you need intelligence first.", { code: "intel-reason" });
+}
 function kindFor(p: Principal, id: string): RegisterKindDef {
   const k = kindDef(id);
   if (!k || !mayOpen(p, k)) throw notFoundError("That register");
@@ -34,6 +42,8 @@ function visible(p: Principal, k: RegisterKindDef, first: number): { sql: string
 }
 export async function findItems(db: PoolClient, p: Principal, kind: string, f: { status?: string; text?: string; mine?: boolean } = {}): Promise<ItemRow[]> {
   const k = kindFor(p, kind);
+  intelGate(p, k);
+  if (k.group === "Intelligence" && f.text) await writeAudit(db, p.organisationId, p.id, "intel.searched", undefined, { register: k.id, text: f.text });
   const v = visible(p, k, 2);
   const params: unknown[] = [kind, ...v.params];
   let where = `i.kind = $1 and ${v.sql}`;
@@ -51,6 +61,7 @@ async function loadItem(db: PoolClient, p: Principal, id: string, lock = false):
   const found = (await db.query("select kind from items where id = $1", [id])).rows[0];
   const kind = found && kindDef(found.kind);
   if (!kind || !mayOpen(p, kind)) throw notFoundError();
+  intelGate(p, kind);
   const v = visible(p, kind, 2);
   const item = (await db.query<ItemRow>(`${select} where i.id = $1 and ${v.sql}${lock ? " for update of i" : ""}`, [id, ...v.params])).rows[0];
   if (!item) throw notFoundError();
@@ -78,6 +89,7 @@ async function checkPersonInReach(db: PoolClient, p: Principal, personId: string
 
 const create = action(z.object({ kind: z.string(), data: z.record(z.string(), z.unknown()).default({}), ...common }), async ({ p, db, audit }, input) => {
   const k = kindFor(p, input.kind);
+  intelGate(p, k);
   const manage = mayManage(p, k);
   if (!manage && k.self !== "create") throw refuse();
   const data = parse(dataSchema(k), input.data);
@@ -118,12 +130,56 @@ const move = action(z.object({ id: z.uuid(), to: z.string(), note: z.string().tr
   if (!step || to === "paid") throw new HttpError(409, "That entry cannot move to that state from here");
   if (item.person_id === p.id && kind.self && to === "approved") throw refuse("Someone else has to approve your own request");
   if (to === "valid" && item.expires_on && daysUntil(item.expires_on, new Date()) < 0) throw new HttpError(409, "The expiry date has passed. Change the date before marking it as checked.");
+  if (kind.id === "screening" && to === "cleared" && item.data.standard === "BS 7858") {
+    const h = await screeningHistory(db, item);
+    if (h.gaps.length) throw new HttpError(409, `The history has ${h.gaps.length === 1 ? "a gap" : `${h.gaps.length} gaps`} of more than 31 days. Account for ${h.gaps.length === 1 ? "it" : "them"}, or clear with limits.`);
+    if (h.entries.some((e) => !e.verified_at)) throw new HttpError(409, "Part of the history has not been checked yet.");
+  }
   await db.query("update items set status = $2, version = version + 1, updated_at = now() where id = $1", [id, to]);
   await saveVersion(db, id, p.id, note || step.label);
   await audit("item.moved", { type: "item", id }, { from: item.status, to });
   if (item.person_id && item.person_id !== p.id && kind.self) await notify(db, p.organisationId, [item.person_id], { title: `${kind.label}: ${kind.statuses.find((s) => s.id === to)?.label ?? to}`, body: item.title, href: "/field/me" });
 });
-export const registerActions = { "item.create": create, "item.update": update, "item.move": move };
+export type HistoryRow = { id: string; from: string; to: string; activity: string; detail: string; verified_at: Date | null; verifier: string | null };
+/** The years a screening file covers, and what is still unaccounted for. */
+export async function screeningHistory(db: PoolClient, item: ItemRow): Promise<{ entries: HistoryRow[]; from: string; to: string; gaps: ReturnType<typeof historyGaps> }> {
+  const entries = (await db.query(`select h.id, to_char(h.from_day, 'YYYY-MM-DD') as "from", to_char(h.to_day, 'YYYY-MM-DD') as "to", h.activity, h.detail, h.verified_at, p.display_name as verifier from screening_history h left join people p on p.id = h.verified_by where h.item_id = $1 order by h.from_day desc`, [item.id])).rows as HistoryRow[];
+  const to = String(item.data.startedOn), from = historyStarts(to, item.data.historyFrom ? String(item.data.historyFrom) : undefined);
+  return { entries, from, to, gaps: historyGaps(entries, from, to) };
+}
+async function openScreening(db: PoolClient, p: Principal, id: string) {
+  const { item, kind } = await loadItem(db, p, id, true);
+  if (kind.id !== "screening" || !mayManage(p, kind)) throw refuse();
+  if (!["open", "limited", "expired"].includes(item.status)) throw new HttpError(409, "This screening has been decided. Start a new one to change the history.");
+  return item;
+}
+const historyAdd = action(z.object({ itemId: z.uuid(), from: z.iso.date(), to: z.iso.date(), activity: z.enum(historyKinds), detail: z.string().trim().min(2, "Say who with, or what they were doing").max(300) }), async ({ p, db, audit }, i) => {
+  const item = await openScreening(db, p, i.itemId);
+  if (i.to < i.from) throw new HttpError(400, "The last day must be after the first", { issues: [{ path: "to", message: "The last day must be after the first" }] });
+  await db.query("insert into screening_history (organisation_id, item_id, from_day, to_day, activity, detail) values ($1, $2, $3, $4, $5, $6)", [p.organisationId, item.id, i.from, i.to, i.activity, i.detail]);
+  await audit("screening.history_added", { type: "item", id: item.id }, { from: i.from, to: i.to });
+});
+const historyMark = action(z.object({ itemId: z.uuid(), id: z.uuid(), to: z.enum(["verified", "removed"]) }), async ({ p, db, audit }, i) => {
+  const item = await openScreening(db, p, i.itemId);
+  if (item.person_id === p.id) throw refuse("Someone else has to check your own history");
+  const done = i.to === "verified" ? await db.query("update screening_history set verified_by = $3, verified_at = now() where id = $1 and item_id = $2", [i.id, item.id, p.id]) : await db.query("delete from screening_history where id = $1 and item_id = $2", [i.id, item.id]);
+  if (!done.rowCount) throw notFoundError("That entry");
+  await audit(`screening.history_${i.to}`, { type: "item", id: item.id }, { entry: i.id });
+});
+/** An officer says they have read a briefing. Changing the briefing asks everyone again. */
+const briefingRead = action(z.object({ id: z.uuid() }), async ({ p, db }, { id }) => {
+  const { item } = await loadItem(db, p, id);
+  if (item.kind !== "briefing") throw notFoundError();
+  await db.query("insert into briefing_reads (organisation_id, item_id, person_id, version) values ($1, $2, $3, $4) on conflict do nothing", [p.organisationId, id, p.id, item.version]);
+});
+export const briefingsRead = async (db: PoolClient, p: Principal, ids: string[]) => new Set((await db.query("select r.item_id from briefing_reads r join items i on i.id = r.item_id and i.version = r.version where r.person_id = $1 and r.item_id = any($2::uuid[])", [p.id, ids])).rows.map((r) => r.item_id as string));
+/** What a manager needs beside an entry: who has read a briefing, the gaps in a screening file, or the shifts that a leave request leaves empty. */
+export const itemExtras = (p: Principal, item: ItemRow) => inTenant(p, async ({ db }) => ({
+  readers: item.kind !== "briefing" ? null : (await db.query("select x.display_name as name, (select r.read_at from briefing_reads r where r.item_id = $1 and r.version = $2 and r.person_id = x.id) as read_at from people x where x.active and x.role = 'officer' and ($3::uuid is null or $3 = any(x.site_ids)) order by read_at nulls first, x.display_name", [item.id, item.version, item.site_id])).rows as { name: string; read_at: Date | null }[],
+  screening: item.kind === "screening" && item.data.standard === "BS 7858" ? await screeningHistory(db, item) : null,
+  uncovered: item.kind !== "leave" || !["submitted", "approved"].includes(item.status) ? null : (await db.query("select h.id, h.starts_at, h.ends_at, s.name as site from shifts h join sites s on s.id = h.site_id where h.person_id = $1 and h.status = 'scheduled' and h.starts_at < $3 and h.ends_at > $2 order by h.starts_at", [item.person_id, fromLondon(String(item.data.startDate), "00:00"), fromLondon(addDays(String(item.data.endDate), 1), "00:00")])).rows as { id: string; starts_at: Date; ends_at: Date; site: string }[],
+}));
+export const registerActions = { "screening.add": historyAdd, "screening.mark": historyMark, "briefing.read": briefingRead, "item.create": create, "item.update": update, "item.move": move };
 
 /** Daily, for one organisation: anything past its date is marked expired, and people are warned 60, 30, 14 and 7 days ahead. */
 export async function sweepExpiries(db: PoolClient, org: string, now = new Date()): Promise<{ expired: number; warned: number }> {
