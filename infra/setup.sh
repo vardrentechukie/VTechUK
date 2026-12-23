@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prepares one Google Cloud project (dev, staging or production). Safe to run again: it only adds what is missing. Creates billable resources.
-# Before: a project with billing, `gcloud auth login` as an owner, and Identity Platform switched on in the console (it cannot be done from here).
+# Before: a project with billing, and `gcloud auth login` as an owner. infra/go-live.sh runs this and everything after it.
 # usage: FIRST_PLATFORM_ADMIN=you@example.com PUBLIC_URL=https://app.example.com infra/setup.sh PROJECT_ID
 set -euo pipefail
 P="${1:?usage: setup.sh PROJECT_ID}"; R="${REGION:-europe-west2}"; : "${PUBLIC_URL:?set PUBLIC_URL}"
@@ -14,17 +14,21 @@ g artifacts repositories describe vtechuk --location="$R" >/dev/null 2>&1 || g a
 
 echo "2. Service identities, each with only what it needs. No keys are created."
 for name in vtechuk-web vtechuk-platform vtechuk-migrate vtechuk-deploy; do g iam service-accounts describe "$(sa $name)" >/dev/null 2>&1 || g iam service-accounts create "$name"; done
-role() { g projects add-iam-policy-binding "$P" --member="serviceAccount:$(sa "$1")" --role="$2" --condition=None >/dev/null; }
+# A new identity can take a minute to be known everywhere.
+again() { local i; for i in 1 2 3 4 5 6; do "$@" >/dev/null && return; sleep 15; done; return 1; }
+role() { again g projects add-iam-policy-binding "$P" --member="serviceAccount:$(sa "$1")" --role="$2" --condition=None; }
 for name in vtechuk-web vtechuk-platform vtechuk-migrate; do role $name roles/cloudsql.client; role $name roles/logging.logWriter; done
 role vtechuk-web roles/firebaseauth.admin; role vtechuk-platform roles/identitytoolkit.admin; role vtechuk-web roles/aiplatform.user
 for r in roles/run.admin roles/artifactregistry.writer roles/logging.logWriter roles/storage.objectViewer; do role vtechuk-deploy $r; done
-for name in vtechuk-web vtechuk-platform vtechuk-migrate; do g iam service-accounts add-iam-policy-binding "$(sa $name)" --member="serviceAccount:$(sa vtechuk-deploy)" --role=roles/iam.serviceAccountUser >/dev/null; done
+for name in vtechuk-web vtechuk-platform vtechuk-migrate; do again g iam service-accounts add-iam-policy-binding "$(sa $name)" --member="serviceAccount:$(sa vtechuk-deploy)" --role=roles/iam.serviceAccountUser; done
 # Lets the web service sign upload addresses as itself, without a key.
-g iam service-accounts add-iam-policy-binding "$(sa vtechuk-web)" --member="serviceAccount:$(sa vtechuk-web)" --role=roles/iam.serviceAccountTokenCreator >/dev/null
+again g iam service-accounts add-iam-policy-binding "$(sa vtechuk-web)" --member="serviceAccount:$(sa vtechuk-web)" --role=roles/iam.serviceAccountTokenCreator
 
-echo "3. Database: two zones, point-in-time recovery. It has an address, but refuses anything that is not Google's authenticated connector."
+echo "3. Database, with backups and point-in-time recovery (about 15 minutes the first time). It has an address, but refuses anything that is not Google's authenticated connector."
 g sql instances describe vtechuk-db >/dev/null 2>&1 || g sql instances create vtechuk-db --database-version=POSTGRES_16 --edition=ENTERPRISE --region="$R" --tier="${DB_TIER:-db-custom-2-7680}" \
-  --availability-type=REGIONAL --backup-start-time=02:00 --enable-point-in-time-recovery --retained-backups-count=30 --storage-auto-increase --deletion-protection --ssl-mode=ENCRYPTED_ONLY --connector-enforcement=REQUIRED
+  --availability-type="${DB_AVAILABILITY:-REGIONAL}" --backup-start-time=02:00 --enable-point-in-time-recovery --retained-backups-count=30 --storage-auto-increase --deletion-protection --ssl-mode=ENCRYPTED_ONLY --connector-enforcement=REQUIRED \
+  || echo "   Google is still making the database. Waiting for it."
+for i in $(seq 1 80); do [ "$(g sql instances describe vtechuk-db --format='value(state)')" = RUNNABLE ] && break; [ "$i" -lt 80 ] || { echo "The database is not ready. Run this again later."; exit 1; }; sleep 15; done
 g sql databases describe vtechuk --instance=vtechuk-db >/dev/null 2>&1 || g sql databases create vtechuk --instance=vtechuk-db
 
 echo "4. Secrets, made here and stored only in Secret Manager"
@@ -56,6 +60,9 @@ g storage buckets update "gs://$P-vtechuk-intake" --lifecycle-file="$T/life.json
 g storage buckets update "gs://$P-vtechuk-evidence" --retention-period="${EVIDENCE_RETENTION:-7y}"
 
 echo "6. Sign-in: one tenant per organisation, authenticator apps on, nobody can register themselves"
+# Switches Identity Platform on. If it already is, this answers with an error that does not matter: the next call is the real test.
+curl -sS -X POST "https://identitytoolkit.googleapis.com/v2/projects/$P/identityPlatform:initializeAuth" -H "Authorization: Bearer $(gcloud auth print-access-token)" -H "x-goog-user-project: $P" -H "content-type: application/json" -d '{}' >/dev/null || true
+sleep 5
 curl -sS --fail-with-body -X PATCH "https://identitytoolkit.googleapis.com/admin/v2/projects/$P/config?updateMask=multiTenant.allowTenants,client.permissions,signIn.email,mfa" \
   -H "Authorization: Bearer $(gcloud auth print-access-token)" -H "x-goog-user-project: $P" -H "content-type: application/json" \
   -d '{"multiTenant":{"allowTenants":true},"client":{"permissions":{"disabledUserSignup":true,"disabledUserDeletion":true}},"signIn":{"email":{"enabled":true,"passwordRequired":true}},"mfa":{"state":"ENABLED","providerConfigs":[{"state":"ENABLED","totpProviderConfig":{"adjacentIntervals":1}}]}}' >/dev/null \

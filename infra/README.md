@@ -4,6 +4,20 @@ Project: `vardren-tech-uk-518501`, region `europe-west2`.
 
 None of this has been run against a real Google Cloud project yet. The first run through is the test of these steps, so do it before any real data goes in. It creates resources you pay for: the two-zone database is the largest cost.
 
+## The short way
+
+In Google Cloud Shell, signed in as an owner of the project:
+
+```
+git clone https://github.com/vardrentechukie/VTechUK && cd VTechUK
+infra/go-live.sh vardren-tech-uk-518501                        # looks, changes nothing
+SIZE=starter infra/go-live.sh vardren-tech-uk-518501 create    # or SIZE=full
+```
+
+The rest of this section is the same work step by step.
+
+## Step by step
+
 1. **Create a project** with billing. In the console, switch on **Identity Platform** and note the web API key and auth domain.
 2. **Run** `FIRST_PLATFORM_ADMIN=you@… PUBLIC_URL=https://… infra/setup.sh vardren-tech-uk-518501` as an owner. It is safe to run again. Evidence files are kept for 7 years and cannot be deleted sooner.
 3. **Add two secrets**, then run step 2 again: `vtechuk-resend-key` (your email provider key) and `vtechuk-vapid-private` (from `npx web-push generate-vapid-keys`).

@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Everything from an empty project to a running system, from Google Cloud Shell (already signed in, with every tool it needs).
+#   infra/go-live.sh PROJECT_ID          looks only: says what is there, and changes nothing
+#   infra/go-live.sh PROJECT_ID create   creates what is missing, deploys, and schedules the jobs. Safe to run again.
+# SIZE=starter (one small database, for trying it out) or SIZE=full (two zones, for real customers). Moving up later keeps the data.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+P="${1:?usage: go-live.sh PROJECT_ID [create]}"; MODE="${2:-look}"; export REGION="${REGION:-europe-west2}"; R="$REGION"
+g() { gcloud --project="$P" --quiet "$@"; }
+ME="$(gcloud config get-value account 2>/dev/null)"; NUMBER="$(g projects describe "$P" --format='value(projectNumber)')"
+BILLING="$(g billing projects describe "$P" --format='value(billingEnabled)' 2>/dev/null || echo unknown)"
+echo "Project $P ($NUMBER), signed in as $ME. Billing on: $BILLING"
+echo "Your roles: $(g projects get-iam-policy "$P" --flatten='bindings[].members' --filter="bindings.members:user:$ME" --format='value(bindings.role)' 2>/dev/null | paste -sd' ' || true)"
+# Asking about a service that is switched off would offer to switch it on, so only those already on are asked.
+ON="$(g services list --enabled --format='value(config.name)')"
+show() { echo "-- $1"; if grep -qx "$2" <<<"$ON"; then shift 2; g "$@" 2>&1 | sed 's/^/   /' | head -20; else echo "   nothing: this service is not switched on"; fi; }
+show "Cloud Run services" run.googleapis.com run services list --format='value(metadata.name,status.url)'
+show "Databases" sqladmin.googleapis.com sql instances list --format='value(name,databaseVersion,settings.tier,state)'
+show "Storage buckets" storage.googleapis.com storage buckets list --format='value(name,location)'
+show "Secrets (names only)" secretmanager.googleapis.com secrets list --format='value(name)'
+show "Virtual machines" compute.googleapis.com compute instances list --format='value(name,zone,status)'
+show "Scheduled jobs" cloudscheduler.googleapis.com scheduler jobs list --location="$R" --format='value(name)'
+if [ "$MODE" != create ]; then echo; echo "Nothing was changed."; exit 0; fi
+
+case "${SIZE:?set SIZE=starter or SIZE=full}" in starter) export DB_TIER=db-g1-small DB_AVAILABILITY=ZONAL ;; full) export DB_TIER=db-custom-2-7680 DB_AVAILABILITY=REGIONAL ;; *) echo "SIZE is starter or full"; exit 1 ;; esac
+[ "$BILLING" != False ] || { echo "Link a billing account to $P first."; exit 1; }
+export PUBLIC_URL="${PUBLIC_URL:-https://vtechuk-$NUMBER.$R.run.app}" PLATFORM_URL="${PLATFORM_URL:-https://vtechuk-platform-$NUMBER.$R.run.app}" FIRST_PLATFORM_ADMIN="${FIRST_PLATFORM_ADMIN:-$ME}"
+infra/setup.sh "$P"
+
+echo "7. Phone alert keys and the email key"
+have() { g secrets describe "$1" >/dev/null 2>&1; }
+keep() { printf '%s' "$2" | g secrets create "$1" --data-file=- --replication-policy=user-managed --locations="$R" >/dev/null; }
+if ! have vtechuk-vapid-private || ! have vtechuk-vapid-public; then
+  # The key format browsers expect: the raw point and the raw number, made with Node itself so nothing has to be downloaded.
+  KEYS="$(node -e 'const e=require("crypto").createECDH("prime256v1");e.generateKeys();console.log(e.getPublicKey("base64url")+" "+e.getPrivateKey("base64url").padStart(43,"A"))')"
+  if have vtechuk-vapid-private; then echo "There is a private alert key without its public half. Delete the secret vtechuk-vapid-private and run this again."; exit 1; fi
+  have vtechuk-vapid-public && g secrets delete vtechuk-vapid-public
+  keep vtechuk-vapid-public "${KEYS% *}"; keep vtechuk-vapid-private "${KEYS#* }"; unset KEYS
+fi
+# Without a real key nothing can be emailed: no invitations, no share codes, no missed check-in emails. Vardren still runs.
+have vtechuk-resend-key || { keep vtechuk-resend-key not-set; }
+for s in vtechuk-vapid-private vtechuk-resend-key; do g secrets add-iam-policy-binding $s --member="serviceAccount:vtechuk-web@$P.iam.gserviceaccount.com" --role=roles/secretmanager.secretAccessor >/dev/null; done
+
+echo "8. Build and deploy. About ten minutes."
+TOKEN="$(gcloud auth print-access-token)"
+identity() { curl -sS --fail-with-body "$@" -H "Authorization: Bearer $TOKEN" -H "x-goog-user-project: $P" -H "content-type: application/json"; }
+CONFIG="$(identity "https://identitytoolkit.googleapis.com/admin/v2/projects/$P/config")"
+read -r KEY DOMAIN < <(node -e 'const c=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log((c.client?.apiKey||"none")+" "+(c.client?.firebaseSubdomain||process.argv[1])+".firebaseapp.com")' "$P" <<<"$CONFIG")
+[ "$KEY" != none ] || { echo "Identity Platform has no web API key yet. Open it in the console, then run this again."; exit 1; }
+g builds submit --config=cloudbuild.yaml --substitutions="_REGION=$R,_PUBLIC_URL=$PUBLIC_URL,_PLATFORM_URL=$PLATFORM_URL,_FIREBASE_WEB_API_KEY=$KEY,_FIREBASE_AUTH_DOMAIN=$DOMAIN,_EMAIL_FROM=${EMAIL_FROM:-Vardren <not-set@example.com>},_VAPID_PUBLIC_KEY=$(g secrets versions access latest --secret=vtechuk-vapid-public)"
+
+echo "9. First platform administrator and the scheduled jobs"
+g run jobs execute vtechuk-migrate --region="$R" --update-env-vars="FIRST_PLATFORM_ADMIN=$FIRST_PLATFORM_ADMIN" --wait
+infra/schedule.sh "$P"
+TOKEN="$(gcloud auth print-access-token)"
+FOUND="$(identity -X POST "https://identitytoolkit.googleapis.com/v1/projects/$P/accounts:lookup" -d "{\"email\":[\"$FIRST_PLATFORM_ADMIN\"]}")"
+grep -q localId <<<"$FOUND" || identity -X POST "https://identitytoolkit.googleapis.com/v1/projects/$P/accounts" -d "{\"email\":\"$FIRST_PLATFORM_ADMIN\"}" >/dev/null
+identity -X POST "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode" -d "{\"requestType\":\"PASSWORD_RESET\",\"email\":\"$FIRST_PLATFORM_ADMIN\",\"targetProjectId\":\"$P\"}" >/dev/null
+
+echo; echo "Checking"
+for u in "$PUBLIC_URL" "$PLATFORM_URL"; do printf '%s ' "$u"; curl -sS -o /dev/null -w '%{http_code}\n' "$u/api/health"; done
+echo "Vardren:  $PUBLIC_URL"; echo "Platform: $PLATFORM_URL"
+echo "Google has emailed $FIRST_PLATFORM_ADMIN a link to choose a password for the platform console."
+[ "$(g secrets versions access latest --secret=vtechuk-resend-key)" != not-set ] || echo "Email is not set up: add your Resend key as a new version of the secret vtechuk-resend-key, then run this again with EMAIL_FROM set."
