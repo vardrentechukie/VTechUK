@@ -7,15 +7,15 @@ P="${1:?usage: setup.sh PROJECT_ID}"; R="${REGION:-europe-west2}"; : "${PUBLIC_U
 g() { gcloud --project="$P" --quiet "$@"; }
 sa() { echo "$1@$P.iam.gserviceaccount.com"; }
 
+# A service just switched on, or a new identity, can take a few minutes to be known everywhere.
+again() { local i; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do "$@" >/dev/null && return; sleep 15; done; return 1; }
 echo "1. Services"
 g services enable run.googleapis.com sqladmin.googleapis.com secretmanager.googleapis.com artifactregistry.googleapis.com cloudbuild.googleapis.com \
   cloudscheduler.googleapis.com identitytoolkit.googleapis.com storage.googleapis.com iamcredentials.googleapis.com aiplatform.googleapis.com compute.googleapis.com
-g artifacts repositories describe vtechuk --location="$R" >/dev/null 2>&1 || g artifacts repositories create vtechuk --repository-format=docker --location="$R"
+g artifacts repositories describe vtechuk --location="$R" >/dev/null 2>&1 || again g artifacts repositories create vtechuk --repository-format=docker --location="$R"
 
 echo "2. Service identities, each with only what it needs. No keys are created."
 for name in vtechuk-web vtechuk-platform vtechuk-migrate vtechuk-deploy; do g iam service-accounts describe "$(sa $name)" >/dev/null 2>&1 || g iam service-accounts create "$name"; done
-# A new identity can take a minute to be known everywhere.
-again() { local i; for i in 1 2 3 4 5 6; do "$@" >/dev/null && return; sleep 15; done; return 1; }
 role() { again g projects add-iam-policy-binding "$P" --member="serviceAccount:$(sa "$1")" --role="$2" --condition=None; }
 for name in vtechuk-web vtechuk-platform vtechuk-migrate; do role $name roles/cloudsql.client; role $name roles/logging.logWriter; done
 role vtechuk-web roles/firebaseauth.admin; role vtechuk-platform roles/identitytoolkit.admin; role vtechuk-web roles/aiplatform.user
