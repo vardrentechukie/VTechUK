@@ -82,8 +82,8 @@ export function fileResponse(bucket: "evidence" | "documents", key: string, file
 }
 
 // ---------------------------------------------------------------- Documents
-export type DocumentRow = { id: string; title: string; category: string; status: "draft" | "pending" | "published" | "retired"; needs_signature: boolean; review_on: string | null; current_version: number; updated_at: Date; submitted_by: string | null; created_by: string; signed: boolean };
-const docSelect = `select d.id, d.title, d.category, d.status, d.needs_signature, to_char(d.review_on, 'YYYY-MM-DD') as review_on, d.current_version, d.updated_at, d.submitted_by, d.created_by,
+export type DocumentRow = { id: string; title: string; category: string; status: "draft" | "pending" | "published" | "retired"; needs_signature: boolean; review_on: string | null; current_version: number; before_booking: boolean; site_name: string | null; updated_at: Date; submitted_by: string | null; created_by: string; signed: boolean };
+const docSelect = `select d.id, d.title, d.category, d.status, d.needs_signature, to_char(d.review_on, 'YYYY-MM-DD') as review_on, d.current_version, d.before_booking, (select name from sites where id = d.site_id) as site_name, d.updated_at, d.submitted_by, d.created_by,
   exists (select 1 from document_signatures g where g.document_id = d.id and g.version = d.current_version and g.person_id = $1) as signed from documents d`;
 export const listDocuments = (p: Principal) => inTenant(p, async ({ db }) => (p.has("documents") ? (await db.query<DocumentRow>(`${docSelect} where d.status = 'published' or $2 order by d.updated_at desc limit 500`, [p.id, p.can("documents.manage")])).rows : []));
 async function loadDocument(db: PoolClient, p: Principal, id: string): Promise<DocumentRow> {
@@ -96,12 +96,12 @@ export const documentDetail = (p: Principal, id: string) => inTenant(p, async ({
   const manage = p.can("documents.manage");
   const versions = (await db.query("select v.version, v.filename, v.size_bytes, v.sha256, v.status, v.created_at, u.display_name as who from document_versions v join people u on u.id = v.uploaded_by where v.document_id = $1 and v.status <> 'uploading' and ($2 or v.version = $3) order by v.version desc", [id, manage, document.current_version])).rows as { version: number; filename: string; size_bytes: string; sha256: string; status: string; created_at: Date; who: string }[];
   const signatures = manage ? (await db.query("select g.version, g.typed_name, g.signed_at, u.display_name as who from document_signatures g join people u on u.id = g.person_id where g.document_id = $1 order by g.signed_at desc", [id])).rows as { version: number; typed_name: string; signed_at: Date; who: string }[] : [];
-  const outstanding = manage && document.needs_signature && document.status === "published" ? (await db.query("select display_name from people where active and id not in (select person_id from document_signatures where document_id = $1 and version = $2) order by display_name", [id, document.current_version])).rows.map((r) => r.display_name as string) : [];
+  const outstanding = manage && document.needs_signature && document.status === "published" ? (await db.query("select display_name from people where active and ($3::uuid is null or $3 = any(site_ids)) and id not in (select person_id from document_signatures where document_id = $1 and version = $2) order by display_name", [id, document.current_version, (await db.query("select site_id from documents where id = $1", [id])).rows[0].site_id])).rows.map((r) => r.display_name as string) : [];
   return { document, versions, signatures, outstanding, manage };
 });
-const documentCreate = action(z.object({ title: z.string().trim().min(3).max(160), category: z.enum(["Policy", "Assignment instructions", "Risk assessment", "Form", "Contract", "Other"]), needsSignature: z.coerce.boolean().default(false), reviewOn: z.iso.date().nullish().or(z.literal("").transform(() => null)) }), async ({ p, db, audit }, i) => {
+const documentCreate = action(z.object({ title: z.string().trim().min(3).max(160), category: z.enum(["Policy", "Assignment instructions", "Risk assessment", "Form", "Contract", "Other"]), needsSignature: z.coerce.boolean().default(false), beforeBooking: z.coerce.boolean().default(false), siteId: z.uuid().nullish().or(z.literal("").transform(() => null)), reviewOn: z.iso.date().nullish().or(z.literal("").transform(() => null)) }), async ({ p, db, audit }, i) => {
   need(p, "documents.manage", "documents");
-  const { rows } = await db.query("insert into documents (organisation_id, title, category, needs_signature, review_on, created_by) values ($1, $2, $3, $4, $5, $6) returning id", [p.organisationId, i.title, i.category, i.needsSignature, i.reviewOn ?? null, p.id]);
+  const { rows } = await db.query("insert into documents (organisation_id, title, category, needs_signature, review_on, created_by, before_booking, site_id) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id", [p.organisationId, i.title, i.category, i.needsSignature || i.beforeBooking, i.reviewOn ?? null, p.id, i.beforeBooking, i.siteId ?? null]);
   await audit("document.created", { type: "document", id: rows[0].id }, { title: i.title });
   return { id: rows[0].id };
 });
@@ -137,7 +137,7 @@ const documentMove = action(z.object({ id: z.uuid(), to: z.enum(["pending", "pub
   if (to === "published" && d.submitted_by === p.id) throw refuse("Someone else has to approve a document you submitted");
   await db.query("update documents set status = $2, submitted_by = case when $2 = 'pending' then $3::uuid else submitted_by end, updated_at = now() where id = $1", [id, to, p.id]);
   await audit("document.moved", { type: "document", id }, { from: d.status, to, version: d.current_version });
-  if (to === "published" && d.needs_signature) await notify(db, p.organisationId, (await db.query("select id from people where active")).rows.map((r) => r.id), { title: "A document needs your signature", body: d.title, href: `/field/documents/${id}` });
+  if (to === "published" && d.needs_signature) await notify(db, p.organisationId, (await db.query("select id from people where active and ((select site_id from documents where id = $1) is null or (select site_id from documents where id = $1) = any(site_ids))", [id])).rows.map((r) => r.id), { title: "A document needs your signature", body: d.title, href: `/field/documents/${id}` });
 });
 const sign = action(z.object({ id: z.uuid(), typedName: z.string().trim().min(3, "Type your full name").max(120), agree: z.literal(true, "Tick the box to confirm you have read it") }), async ({ p, db, audit }, i) => {
   const d = await loadDocument(db, p, i.id);

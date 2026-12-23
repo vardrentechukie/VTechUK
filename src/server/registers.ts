@@ -86,7 +86,9 @@ const create = action(z.object({ kind: z.string(), data: z.record(z.string(), z.
   await checkPersonInReach(db, p, personId);
   const siteId = k.site ? input.siteId ?? null : null;
   if (siteId && !p.siteIds.includes(siteId)) throw refuse("You are not assigned to that site");
-  if (k.id === "checkpoint" && !siteId) throw new HttpError(400, "Choose the site");
+  if (k.expiryNeeded && !input.expiresOn) throw new HttpError(400, `Set a date for "${k.expiry}"`);
+  if (["right-to-work", "screening", "restriction"].includes(k.id) && !personId) throw new HttpError(400, "Choose the person this is about");
+  if ((k.id === "checkpoint" || k.id === "induction") && !siteId) throw new HttpError(400, "Choose the site");
   const reference = await newReference(db, "items", k.prefix);
   const { rows } = await db.query("insert into items (organisation_id, kind, reference, title, data, status, site_id, person_id, expires_on, created_by) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id",
     [p.organisationId, k.id, reference, nameOf(k, data), JSON.stringify(data), k.statuses[0].id, siteId, personId, k.expiry ? input.expiresOn ?? null : null, p.id]);
@@ -101,6 +103,7 @@ const update = action(z.object({ id: z.uuid(), data: z.record(z.string(), z.unkn
   const { item, kind } = await loadItem(db, p, input.id, true);
   if (!mayManage(p, kind)) throw refuse();
   if (item.status === "paid") throw new HttpError(409, "This has been paid. Add a new entry to correct it.");
+  if (kind.expiryNeeded && !input.expiresOn) throw new HttpError(400, `Set a date for "${kind.expiry}"`);
   const data = parse(dataSchema(kind), input.data);
   await db.query("update items set data = $2, title = $3, expires_on = $4, version = version + 1, updated_at = now() where id = $1", [item.id, JSON.stringify(data), nameOf(kind, data), kind.expiry ? input.expiresOn ?? null : null]);
   await saveVersion(db, item.id, p.id, input.reason);
@@ -125,7 +128,7 @@ export const registerActions = { "item.create": create, "item.update": update, "
 /** Daily, for one organisation: anything past its date is marked expired, and people are warned 60, 30, 14 and 7 days ahead. */
 export async function sweepExpiries(db: PoolClient, org: string, now = new Date()): Promise<{ expired: number; warned: number }> {
   let expired = 0, warned = 0;
-  const { rows } = await db.query("select id, kind, title, person_id, site_id, status, to_char(expires_on, 'YYYY-MM-DD') as day from items where expires_on is not null and status in ('valid', 'unchecked') and expires_on < current_date + 61");
+  const { rows } = await db.query("select id, kind, title, person_id, site_id, status, to_char(expires_on, 'YYYY-MM-DD') as day from items where expires_on is not null and status in ('valid', 'unchecked', 'cleared', 'limited') and expires_on < current_date + 61");
   for (const r of rows) {
     const k = kindDef(r.kind);
     if (!k?.expiry) continue;

@@ -26,7 +26,7 @@ export async function siteReport(db: PoolClient, siteId: string, from: string, t
     incidents: types.map((t) => ({ type: typeDef(t.type).plural, count: t.n })), list: list.map((r) => ({ reference: r.reference, when: r.occurred_at.toISOString(), title: r.title, status: r.status })) };
 }
 
-export type Overview = { bySite: { site: string; incidents: number; overdue: number; minutes: number }[]; byDay: { day: string; incidents: number }[]; reviewHours: number | null };
+export type Overview = { bySite: { site: string; incidents: number; overdue: number; minutes: number }[]; byDay: { day: string; incidents: number }[]; reviewHours: number | null; responseSeconds: number | null };
 export const overview = (p: Principal, from: string, to: string) => inTenant(p, async ({ db }): Promise<Overview> => {
   need(p, "reports.read");
   const [a, b] = span(from, to);
@@ -37,7 +37,8 @@ export const overview = (p: Principal, from: string, to: string) => inTenant(p, 
     from sites s where s.id = any($3::uuid[]) order by incidents desc, s.name`, [a, b, p.siteIds])).rows;
   const byDay = (await db.query(`select to_char(d, 'YYYY-MM-DD') as day, (select count(*)::int from records r where r.type = 'incident' and r.site_id = any($3::uuid[]) and (r.occurred_at at time zone 'Europe/London')::date = d::date) as incidents from generate_series($1::date, $2::date, interval '1 day') d`, [from, to, p.siteIds])).rows;
   const review = (await db.query(`select round(avg(extract(epoch from v.created_at - r.created_at)) / 3600, 1)::float as h from records r join record_versions v on v.record_id = r.id and v.status = 'approved' where r.type = 'incident' and r.site_id = any($3::uuid[]) and r.created_at >= $1 and r.created_at < $2 and v.version = (select min(version) from record_versions w where w.record_id = r.id and w.status = 'approved')`, [a, b, p.siteIds])).rows[0];
-  return { bySite, byDay, reviewHours: review.h };
+  const answer = (await db.query("select avg(extract(epoch from acknowledged_at - created_at))::float as s from records where type = 'assistance_request' and acknowledged_at is not null and created_at >= $1 and created_at < $2 and site_id = any($3::uuid[])", [a, b, p.siteIds])).rows[0];
+  return { bySite, byDay, reviewHours: review.h, responseSeconds: answer.s };
 });
 
 /** Spreadsheet exports. Each one is recorded, because it takes data out of the platform's control. */

@@ -9,15 +9,15 @@ import { HttpError, notFoundError, refuse } from "./errors";
 import { createAccount, createTenant, setAccountDisabled } from "./identity";
 import { need, needRecentSignIn, type PlatformAdmin, type Principal } from "./principal";
 
-export type PersonRow = { id: string; display_name: string; email: string; job_title: string; role: Role; capabilities: string[]; site_ids: string[]; active: boolean; joined: boolean };
+export type PersonRow = { id: string; display_name: string; email: string; job_title: string; role: Role; capabilities: string[]; site_ids: string[]; opted_out_on: string | null; active: boolean; joined: boolean };
 export const listPeople = (p: Principal) => inTenant(p, async ({ db }) => {
   if (p.role === "officer") throw refuse();
-  return (await db.query<PersonRow>("select id, display_name, email, job_title, role, capabilities, site_ids, active, identity_subject is not null as joined from people where $1 or id = $2 or site_ids && $3::uuid[] order by active desc, display_name", [p.role === "administrator", p.id, p.siteIds])).rows;
+  return (await db.query<PersonRow>("select id, display_name, email, job_title, role, capabilities, site_ids, to_char(opted_out_on, 'YYYY-MM-DD') as opted_out_on, active, identity_subject is not null as joined from people where $1 or id = $2 or site_ids && $3::uuid[] order by active desc, display_name", [p.role === "administrator", p.id, p.siteIds])).rows;
 });
-export const allSites = (p: Principal) => inTenant(p, async ({ db }) => (await db.query("select id, name, address, active from sites order by active desc, name")).rows as { id: string; name: string; address: string; active: boolean }[]);
+export const allSites = (p: Principal) => inTenant(p, async ({ db }) => (await db.query("select id, name, address, active, licence_type, induction_required from sites order by active desc, name")).rows as { id: string; name: string; address: string; active: boolean; licence_type: string; induction_required: boolean }[]);
 
 const email = z.email("Enter a work email").transform((e) => e.toLowerCase());
-const personInput = { displayName: z.string().trim().min(2).max(120), jobTitle: z.string().trim().max(100).default(""), role: z.enum(roles), capabilities: z.array(z.enum(personalGrants.map(([c]) => c) as [string, ...string[]])).default([]), siteIds: z.array(z.uuid()).default([]) };
+const personInput = { displayName: z.string().trim().min(2).max(120), jobTitle: z.string().trim().max(100).default(""), role: z.enum(roles), capabilities: z.array(z.enum(personalGrants.map(([c]) => c) as [string, ...string[]])).default([]), siteIds: z.array(z.uuid()).default([]), optedOutOn: z.iso.date().nullish().or(z.literal("").transform(() => null)) };
 async function queueInvite(db: PoolClient, org: string, to: string, name: string, slug: string, link: string) {
   await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [org, JSON.stringify({ to, subject: `You have been added to Vardren by ${name}`, text: `Your organisation code is ${slug}. You need it each time you sign in.\n\nChoose your password with the link below. It works once and runs out quickly. If it has, go to ${process.env.PUBLIC_URL ?? ""}/login and choose "I have forgotten my password".`, link })]);
 }
@@ -27,7 +27,7 @@ const invite = action(z.object({ email, ...personInput }), async ({ p, db, audit
   if ((await db.query("select 1 from people where email = $1", [i.email])).rowCount) throw new HttpError(409, "Someone with that email is already here");
   const slots = (await db.query("select count(*)::int as n from sites where id = any($1::uuid[])", [i.siteIds])).rows[0].n;
   if (slots !== new Set(i.siteIds).size) throw new HttpError(400, "Choose sites from the list");
-  const { rows } = await db.query("insert into people (organisation_id, email, display_name, job_title, role, capabilities, site_ids) values ($1, $2, $3, $4, $5, $6, $7) returning id", [p.organisationId, i.email, i.displayName, i.jobTitle, i.role, i.capabilities, i.siteIds]);
+  const { rows } = await db.query("insert into people (organisation_id, email, display_name, job_title, role, capabilities, site_ids, opted_out_on) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id", [p.organisationId, i.email, i.displayName, i.jobTitle, i.role, i.capabilities, i.siteIds, i.optedOutOn ?? null]);
   const account = await createAccount(p.tenantId, i.email, i.displayName);
   if (account.subject) await db.query("update people set identity_subject = $2 where id = $1", [rows[0].id, account.subject]);
   await queueInvite(db, p.organisationId, i.email, p.organisationName, p.organisationSlug, account.link);
@@ -40,15 +40,15 @@ const update = action(z.object({ id: z.uuid(), ...personInput, active: z.boolean
   const before = (await db.query("select * from people where id = $1 for update", [i.id])).rows[0];
   if (!before) throw notFoundError("That person");
   if (i.id === p.id && (!i.active || i.role !== "administrator")) throw new HttpError(409, "You cannot remove your own administrator access. Ask another administrator.");
-  await db.query("update people set display_name = $2, job_title = $3, role = $4, capabilities = $5, site_ids = $6, active = $7 where id = $1", [i.id, i.displayName, i.jobTitle, i.role, i.capabilities, i.siteIds, i.active]);
+  await db.query("update people set display_name = $2, job_title = $3, role = $4, capabilities = $5, site_ids = $6, active = $7, opted_out_on = $8 where id = $1", [i.id, i.displayName, i.jobTitle, i.role, i.capabilities, i.siteIds, i.active, i.optedOutOn ?? null]);
   if (!i.active) await db.query("delete from push_subscriptions where person_id = $1", [i.id]);
   if (before.active !== i.active && before.identity_subject) await setAccountDisabled(p.tenantId, before.identity_subject, !i.active);
   await audit("person.changed", { type: "person", id: i.id }, { before: { role: before.role, capabilities: before.capabilities, sites: before.site_ids, active: before.active }, after: { role: i.role, capabilities: i.capabilities, sites: i.siteIds, active: i.active } });
 });
-const site = action(z.object({ id: z.uuid().optional(), name: z.string().trim().min(2).max(120), address: z.string().trim().max(300).default(""), active: z.boolean().default(true) }), async ({ p, db, audit }, i) => {
+const site = action(z.object({ id: z.uuid().optional(), name: z.string().trim().min(2).max(120), address: z.string().trim().max(300).default(""), active: z.boolean().default(true), licenceType: z.string().max(80).default(""), inductionRequired: z.boolean().default(false) }), async ({ p, db, audit }, i) => {
   need(p, "admin.manage");
-  const { rows } = i.id ? await db.query("update sites set name = $2, address = $3, active = $4 where id = $1 returning id", [i.id, i.name, i.address, i.active])
-    : await db.query("insert into sites (organisation_id, name, address) values ($1, $2, $3) returning id", [p.organisationId, i.name, i.address]);
+  const { rows } = i.id ? await db.query("update sites set name = $2, address = $3, active = $4, licence_type = $5, induction_required = $6 where id = $1 returning id", [i.id, i.name, i.address, i.active, i.licenceType, i.inductionRequired])
+    : await db.query("insert into sites (organisation_id, name, address, licence_type, induction_required) values ($1, $2, $3, $4, $5) returning id", [p.organisationId, i.name, i.address, i.licenceType, i.inductionRequired]);
   if (!rows[0]) throw notFoundError("That site");
   await audit(i.id ? "site.changed" : "site.created", { type: "site", id: rows[0].id }, { name: i.name, active: i.active });
 });
@@ -67,7 +67,7 @@ const revoke = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id 
   await db.query("update support_grants set revoked_at = now() where id = $1 and revoked_at is null", [id]);
   await audit("support.revoked", { type: "support", id });
 });
-const settings = action(z.object({ controlPhone: z.string().trim().regex(/^[+0-9 ()-]{0,24}$/, "Enter a phone number") }), async ({ p, db, audit }, i) => {
+const settings = action(z.object({ controlPhone: z.string().trim().regex(/^[+0-9 ()-]{0,24}$/, "Enter a phone number"), escalateMinutes: z.coerce.number().int().min(1).max(60).default(10), assistMinutes: z.coerce.number().int().min(1).max(15).default(2), permanentPresence: z.boolean().default(false) }), async ({ p, db, audit }, i) => {
   need(p, "admin.manage");
   await db.query("update organisations set settings = settings || $2 where id = $1", [p.organisationId, JSON.stringify(i)]);
   await audit("organisation.settings_changed", { type: "organisation", id: p.organisationId }, i);

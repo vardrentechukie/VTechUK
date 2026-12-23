@@ -13,7 +13,7 @@ export type RegisterKindDef = {
   self?: "read" | "create";
   /** Everyone in the organisation can read it. */
   open?: boolean;
-  person?: boolean; site?: boolean; expiry?: string;
+  person?: boolean; site?: boolean; expiry?: string; /** The date must be given. */ expiryNeeded?: boolean;
   titleFrom: string; fields: readonly KindField[]; statuses: readonly KindStatus[]; moves: readonly KindMove[]; note?: string;
 };
 
@@ -42,6 +42,8 @@ export const registerKinds: readonly RegisterKindDef[] = [
     fields: [t("pattern", "When you can work", true, "For example: Monday to Thursday, nights"), date("fromDate", "From"), date("untilDate", "Until")] },
   { id: "onboarding", label: "Onboarding step", plural: "Onboarding", prefix: "ONB", group: "People", module: "people", manage: "workforce.manage", self: "read", person: true, titleFrom: "step", ...todo,
     fields: [pick("step", "Step", ["Personal details", "Right to work", "Vetting", "Licence check", "Contract", "Payroll details", "Uniform and equipment", "Site induction"]), date("dueDate", "Due"), long("notes", "Notes")] },
+  { id: "restriction", label: "Placement restriction", plural: "Restrictions", prefix: "RST", group: "People", module: "people", manage: "workforce.manage", person: true, site: true, expiry: "Ends", titleFrom: "askedBy", ...live, note: "Stops this person being given shifts at the site. Record who asked, not allegations.",
+    fields: [pick("askedBy", "Asked for by", ["Client", "Company", "The officer"]), long("notes", "Notes")] },
   { id: "equipment", label: "Equipment", plural: "Equipment", prefix: "EQP", group: "People", module: "people", manage: "workforce.manage", self: "read", person: true, titleFrom: "item", fields: [t("item", "Item", true), t("serial", "Serial number"), date("issuedOn", "Issued")],
     statuses: [s("issued", "Issued", "good"), s("returned", "Returned"), s("lost", "Lost", "bad")], moves: [{ from: ["issued"], to: "returned", label: "Mark returned" }, { from: ["issued"], to: "lost", label: "Mark lost" }] },
 
@@ -50,7 +52,13 @@ export const registerKinds: readonly RegisterKindDef[] = [
   { id: "training", label: "Training", plural: "Training", prefix: "TRN", group: "Compliance", module: "compliance", manage: "compliance.manage", self: "read", person: true, expiry: "Refresher due", titleFrom: "course", ...checked,
     fields: [t("course", "Course", true), t("provider", "Provider"), date("completedOn", "Completed", true)] },
   { id: "right-to-work", label: "Right-to-work check", plural: "Right to work", prefix: "RTW", group: "Compliance", module: "compliance", manage: "compliance.manage", person: true, expiry: "Follow-up due", titleFrom: "method", ...checked, note: "Record that the check was done and when. Do not record document or share code numbers.",
-    fields: [pick("method", "How it was checked", ["Original document", "Home Office online check", "Identity service provider"]), date("checkedOn", "Checked on", true)] },
+    fields: [pick("method", "How it was checked", ["Original document", "Home Office online check", "Identity service provider"]), date("checkedOn", "Checked on", true), num("weeklyLimit", "Weekly hours limit, if their permission has one")] },
+  { id: "screening", label: "Screening file", plural: "Screening", prefix: "SCR", group: "Compliance", module: "compliance", manage: "compliance.manage", person: true, expiry: "Screen again by", titleFrom: "standard", note: "Tracks the decision only. Keep references, credit and criminal record results out of here.",
+    fields: [pick("standard", "Standard", ["BS 7858", "Client's own standard"]), date("startedOn", "Started", true), t("decidedBy", "Decision made by"), long("conditions", "Conditions, if cleared with limits")],
+    statuses: [s("open", "In progress", "warn"), s("limited", "Cleared with limits", "warn"), s("cleared", "Cleared", "good"), s("refused", "Not cleared", "bad"), s("expired", "Screening due", "bad")],
+    moves: [{ from: ["open", "limited", "expired"], to: "cleared", label: "Mark as cleared", confirm: "This records that every check was completed and you accept the result." }, { from: ["open"], to: "limited", label: "Clear with limits" }, { from: ["open", "limited"], to: "refused", label: "Do not clear" }] },
+  { id: "induction", label: "Site induction", plural: "Inductions", prefix: "IND", group: "Compliance", module: "compliance", manage: "compliance.manage", self: "read", person: true, site: true, expiry: "Repeat by", titleFrom: "givenBy", ...checked,
+    fields: [t("givenBy", "Given by", true), date("completedOn", "Completed", true)] },
   { id: "site-assurance", label: "Site assurance item", plural: "Site assurance", prefix: "ASR", group: "Compliance", module: "compliance", manage: "compliance.manage", site: true, expiry: "Review due", titleFrom: "item", ...checked,
     fields: [t("item", "Item", true, "For example: risk assessment, assignment instructions, fire plan"), t("owner", "Owner")] },
 
@@ -63,10 +71,10 @@ export const registerKinds: readonly RegisterKindDef[] = [
   { id: "property", label: "Found property", plural: "Found property", prefix: "PRP", group: "Operations", manage: "ops.manage", site: true, titleFrom: "item", fields: [t("item", "Item", true), date("foundOn", "Found on", true), t("foundWhere", "Where"), t("storedAt", "Stored at")],
     statuses: [s("held", "Held", "warn"), s("returned", "Returned to owner", "good"), s("disposed", "Disposed of")], moves: [{ from: ["held"], to: "returned", label: "Return to owner" }, { from: ["held"], to: "disposed", label: "Dispose of", confirm: "This records that the property has left your care." }] },
 
-  { id: "subject", label: "Person of interest", plural: "Persons", prefix: "PER", group: "Intelligence", module: "intelligence", manage: "intel.use", titleFrom: "name", ...live, expiry: "Review due", note: "Record only what is necessary for a stated security purpose, and set a review date.",
+  { id: "subject", label: "Person of interest", plural: "Persons", prefix: "PER", group: "Intelligence", module: "intelligence", manage: "intel.use", titleFrom: "name", ...live, expiryNeeded: true, expiry: "Review due", note: "Record only what is necessary for a stated security purpose, and set a review date.",
     fields: [t("name", "Name or description", true), long("grounds", "Why this is held", true), t("source", "Source")] },
-  { id: "vehicle", label: "Vehicle", plural: "Vehicles", prefix: "VEH", group: "Intelligence", module: "intelligence", manage: "intel.use", titleFrom: "registration", ...live, expiry: "Review due", fields: [t("registration", "Registration", true), t("description", "Make, model, colour"), long("grounds", "Why this is held", true)] },
-  { id: "exclusion", label: "Exclusion", plural: "Exclusions", prefix: "EXC", group: "Intelligence", module: "intelligence", manage: "intel.use", site: true, titleFrom: "name", ...live, expiry: "Ends", fields: [t("name", "Name", true), long("grounds", "Reason", true), t("authorisedBy", "Authorised by", true)] },
+  { id: "vehicle", label: "Vehicle", plural: "Vehicles", prefix: "VEH", group: "Intelligence", module: "intelligence", manage: "intel.use", titleFrom: "registration", ...live, expiryNeeded: true, expiry: "Review due", fields: [t("registration", "Registration", true), t("description", "Make, model, colour"), long("grounds", "Why this is held", true)] },
+  { id: "exclusion", label: "Exclusion", plural: "Exclusions", prefix: "EXC", group: "Intelligence", module: "intelligence", manage: "intel.use", site: true, titleFrom: "name", ...live, expiryNeeded: true, expiry: "Ends", fields: [t("name", "Name", true), long("grounds", "Reason", true), t("authorisedBy", "Authorised by", true)] },
 
   { id: "client", label: "Client", plural: "Clients", prefix: "CLI", group: "Clients", module: "clients", manage: "clients.manage", titleFrom: "name", ...live, fields: [t("name", "Client", true), t("contactName", "Main contact"), t("contactEmail", "Contact email"), t("contactPhone", "Contact phone")] },
   { id: "contract", label: "Contract", plural: "Contracts", prefix: "CTR", group: "Clients", module: "clients", manage: "clients.manage", site: true, expiry: "Ends", titleFrom: "client", ...live, fields: [t("client", "Client", true), date("startsOn", "Starts", true), num("weeklyHours", "Contracted hours a week"), long("terms", "Key terms")] },

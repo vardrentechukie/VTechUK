@@ -93,6 +93,7 @@ export function LoneWorker({ person, server, sites, controlPhone, shiftLine }: {
   const [check, setCheck] = useState<Check | null>(server);
   const [unsent, setUnsent] = useState(false);
   const [late, setLate] = useState(false);
+  const [soon, setSoon] = useState(false);
   const [starting, setStarting] = useState(false);
   const [busy, setBusy] = useState(false);
   const key = server ? server.id + server.dueAt : "";
@@ -108,7 +109,7 @@ export function LoneWorker({ person, server, sites, controlPhone, shiftLine }: {
     return () => window.removeEventListener("vardren-outbox", settle);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, store, person]);
-  useEffect(() => { const look = () => setLate(!!check && Date.parse(check.dueAt) < Date.now()); const first = setTimeout(look, 0); const t = setInterval(look, 1000); return () => { clearTimeout(first); clearInterval(t); }; }, [check]);
+  useEffect(() => { const told = { at: 0 }; const look = () => { const left = check ? Date.parse(check.dueAt) - Date.now() : Infinity; setLate(left < 0); setSoon(left >= 0 && left < 300_000); const mark = left < 0 ? 3 : left < 60_000 ? 2 : left < 300_000 ? 1 : 0; if (mark > told.at) navigator.vibrate?.(mark === 3 ? [600, 200, 600, 200, 600] : [300, 150, 300]); told.at = mark; }; const first = setTimeout(look, 0); const t = setInterval(look, 1000); return () => { clearTimeout(first); clearInterval(t); }; }, [check]);
   async function change(next: Check | null, label: string, name: string, input: Record<string, unknown>) {
     setBusy(true);
     localStorage.setItem(store, JSON.stringify(next)); setCheck(next);
@@ -119,7 +120,7 @@ export function LoneWorker({ person, server, sites, controlPhone, shiftLine }: {
     if (r.stopped !== "offline" && r.stopped !== "signed-out") location.reload();
   }
   const warning = unsent && <p className="strong">No signal: the control room cannot see this yet.{controlPhone && <> Call them on <a href={`tel:${controlPhone}`}>{controlPhone}</a>.</>}</p>;
-  if (check) return <section className={`next lone ${late ? "alarm" : ""}`} aria-label="Lone-worker check">{shiftLine && <div><h2>{shiftLine.title}</h2><p className="small">{shiftLine.site}</p></div>}<div><p className="strong">{late ? "You have missed a check-in" : "Next check-in"}</p><Countdown className="big" to={check.dueAt} /><p className="small" style={{ marginTop: 6 }}>{check.title}. Every {check.interval} minutes.</p></div>{warning}
+  if (check) return <section className={`next lone ${late ? "alarm" : ""}`} aria-label="Lone-worker check">{shiftLine && <div><h2>{shiftLine.title}</h2><p className="small">{shiftLine.site}</p></div>}<div><p className="strong">{late ? "You have missed a check-in" : soon ? "Check in now, it is nearly due" : "Next check-in"}</p><Countdown className="big" to={check.dueAt} /><p className="small" style={{ marginTop: 6 }}>{check.title}. Every {check.interval} minutes.</p></div>{warning}
     <Slide label="Slide to check in" disabled={busy} onDone={() => { const at = new Date(); void change({ ...check, dueAt: new Date(at.getTime() + check.interval * 60_000).toISOString() }, "I am safe", "record.checkIn", { id: check.id, at: at.toISOString() }); }} />
     <button className="btn quiet" disabled={busy} onClick={() => change(null, "Finished lone working", "record.move", { id: check.id, to: "resolved" })}>I have finished lone working</button></section>;
   return <section className="panel stack"><div className="row between"><h2>Working alone?</h2>{!starting && <button className="btn small" onClick={() => setStarting(true)}>Start check-ins</button>}</div>{warning}
@@ -138,11 +139,12 @@ export function Assistance({ person, sites, controlPhone }: { person: string; si
   const [busy, setBusy] = useState(false);
   const [site, setSite] = useState(sites[0]?.id ?? "");
   const [seenAt, setSeenAt] = useState("");
-  const show = () => { setEnd(null); place.current = ""; box.current?.showModal(); navigator.geolocation?.getCurrentPosition((p) => { place.current = `${p.coords.latitude.toFixed(5)}, ${p.coords.longitude.toFixed(5)} (within ${Math.round(p.coords.accuracy)} m)`; setSeenAt("Your location will be sent."); }, () => setSeenAt("Your location is not available."), { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 }); };
+  const battery = useRef("");
+  const show = () => { setEnd(null); place.current = ""; box.current?.showModal(); void (navigator as { getBattery?: () => Promise<{ level: number }> }).getBattery?.().then((b) => { battery.current = `\nPhone battery: ${Math.round(b.level * 100)}%.`; }, () => undefined); navigator.geolocation?.getCurrentPosition((p) => { place.current = `${p.coords.latitude.toFixed(5)}, ${p.coords.longitude.toFixed(5)} (within ${Math.round(p.coords.accuracy)} m)`; setSeenAt("Your location will be sent."); }, () => setSeenAt("Your location is not available."), { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 }); };
   async function send() {
     setBusy(true);
     const id = crypto.randomUUID();
-    await queueAction(person, "Assistance request", "record.create", { id, type: "assistance_request", title: "Officer needs assistance", siteId: site || null, body: place.current ? `Location: ${place.current}` : "Location not available.", occurredAt: new Date().toISOString() });
+    await queueAction(person, "Assistance request", "record.create", { id, type: "assistance_request", title: "Officer needs assistance", siteId: site || null, body: (place.current ? `Location: ${place.current}` : "Location not available.") + battery.current, occurredAt: new Date().toISOString() });
     setEnd(say(await flush(person), id)); setBusy(false);
   }
   return <><button type="button" className="btn danger wide-btn" onClick={show}>I need assistance</button>

@@ -31,7 +31,7 @@ export async function Shell({ p, children }: { p: Principal; children: ReactNode
     { id: "people", label: "People", tabs: [{ href: "/office/people", label: "People" }, ...kinds("People")] },
     { id: "shifts", label: "Shifts", tabs: [{ href: "/office/shifts", label: "Shifts" }] },
     { id: "operations", label: "Operations", tabs: kinds("Operations") },
-    { id: "compliance", label: "Compliance", tabs: kinds("Compliance") },
+    { id: "compliance", label: "Compliance", tabs: [...on(p.can("compliance.manage") && p.has("compliance"), { href: "/office/readiness", label: "Readiness" }), ...kinds("Compliance")] },
     { id: "messages", label: "Messages", tabs: [{ href: "/office/messages", label: "Messages", count: n.chat }, { href: "/office/notifications", label: "Notifications", count: n.notes }] },
     { id: "documents", label: "Evidence and documents", tabs: [...on(p.has("documents"), { href: "/office/documents", label: "Documents" }), ...on(p.can("evidence.manage") && p.has("evidence"), { href: "/office/evidence", label: "Evidence" }), ...on(p.can("evidence.manage") || p.can("documents.manage"), { href: "/office/sharing", label: "Sharing" })] },
     { id: "intelligence", label: "Intelligence", tabs: kinds("Intelligence") },

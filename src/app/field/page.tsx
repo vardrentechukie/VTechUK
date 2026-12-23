@@ -1,14 +1,15 @@
 import { addDays, dayText, fromLondon, hoursText, localParts, timeText, whenText } from "@/domain/time";
 import { Assistance, BookOn, LoneWorker } from "@/components/field";
 import { ActButton } from "@/components/form";
+import { Jobs } from "@/components/jobs";
 import { Live } from "@/components/live";
 import { Faces, State } from "@/components/ui";
 import { weekStart } from "@/components/week-board";
 import { inTenant } from "@/server/action";
 import { signedIn } from "@/server/principal";
 import { findItems } from "@/server/registers";
-import { findRecords } from "@/server/records";
-import { findShifts, shiftCompany } from "@/server/shifts";
+import { findRecords, myJobs } from "@/server/records";
+import { findShifts, shiftCompany, unsignedBeforeBooking } from "@/server/shifts";
 
 export default async function FieldHome() {
   const p = await signedIn();
@@ -23,11 +24,14 @@ export default async function FieldHome() {
   }));
   const shift = shifts.find((s) => s.status === "on") ?? shifts.find((s) => s.ends_at > now);
   const near = shift && (shift.status === "on" || shift.starts_at.getTime() - now.getTime() < 3_600_000);
+  const { jobs, unsigned } = await inTenant(p, async ({ db }) => ({ jobs: await myJobs(db, p), unsigned: shift && shift.status !== "on" ? await unsignedBeforeBooking(db, p, shift.site_id) : [] }));
   const company = shift?.status === "on" ? await inTenant(p, ({ db }) => shiftCompany(db, p, shift)) : null;
   const planned = week.reduce((n, s) => n + Math.round((s.ends_at.getTime() - s.starts_at.getTime()) / 60_000) - s.break_minutes, 0);
   const phone = String(p.settings.controlPhone ?? "");
   return <><Live topics={["records", "shifts"]} /><h1 className="sr">Home</h1>
-    <div className="duty">{!check && (shift ? <section className={`next shift ${near ? "" : "plain"}`} aria-label="Your shift"><div><h2>{shift.status === "on" ? `Active shift · ${timeText(shift.starts_at)} to ${timeText(shift.ends_at)}` : near ? `Starting soon · ${timeText(shift.starts_at)} to ${timeText(shift.ends_at)}` : "Your next shift"}</h2><p className="small">{shift.site_name}{!near && `, ${whenText(shift.starts_at)} to ${timeText(shift.ends_at)}`}</p></div>{near && <BookOn person={p.id} shift={{ id: shift.id, status: shift.status }} />}</section>
+    <Jobs person={p.id} jobs={jobs.map((j) => ({ id: j.id, status: j.status, instructions: j.instructions, site: j.site_name }))} />
+    {unsigned.length > 0 && <section className="panel tint m-lavender stack" style={{ gap: 10 }}><h2>Read and sign before you start</h2>{unsigned.map((u) => <a key={u.id} className="btn" href={`/field/documents/${u.id}`}>{u.title}</a>)}</section>}
+    <div className="duty">{!check && (shift ? <section className={`next shift ${near ? "" : "plain"}`} aria-label="Your shift"><div><h2>{shift.status === "on" ? `Active shift · ${timeText(shift.starts_at)} to ${timeText(shift.ends_at)}` : near ? `Starting soon · ${timeText(shift.starts_at)} to ${timeText(shift.ends_at)}` : "Your next shift"}</h2><p className="small">{shift.site_name}{!near && `, ${whenText(shift.starts_at)} to ${timeText(shift.ends_at)}`}</p></div>{near && !unsigned.length && <BookOn person={p.id} shift={{ id: shift.id, status: shift.status }} />}</section>
       : <p className="muted">You have no shifts in the next two weeks.</p>)}
     <LoneWorker person={p.id} sites={p.sites} controlPhone={phone} shiftLine={shift?.status === "on" ? { title: `Active shift · ${timeText(shift.starts_at)} to ${timeText(shift.ends_at)}`, site: shift.site_name } : null} server={check ? { id: check.id, title: check.title, dueAt: check.due_at!.toISOString(), interval: check.interval_minutes ?? 60 } : null} /></div>
     <Assistance person={p.id} sites={p.sites} controlPhone={phone} />

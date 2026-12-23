@@ -1,7 +1,8 @@
 import "server-only";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { fromLondon, localParts } from "@/domain/time";
+import { addDays, fromLondon, localParts } from "@/domain/time";
+import { averagingWeeks, weekHours, workingTimeConflicts, type Worked } from "@/domain/working-time";
 import { timeConflicts } from "@/domain/shift-eligibility";
 import { acceptedTime } from "@/domain/record-input";
 import { action, inTenant, writeAudit } from "./action";
@@ -19,37 +20,72 @@ export async function findShifts(db: PoolClient, p: Principal, f: { from: Date; 
 }
 export const listShifts = (p: Principal, f: Parameters<typeof findShifts>[2]) => inTenant(p, ({ db }) => findShifts(db, p, f));
 
-/** Reasons this person should not work this shift. Blocking ones stop it; warnings are shown and recorded. */
-async function eligibility(db: PoolClient, personId: string, start: Date, end: Date): Promise<{ message: string; blocking: boolean }[]> {
-  const out: { message: string; blocking: boolean }[] = [];
-  const near = (await db.query("select starts_at, ends_at, break_minutes from shifts where person_id = $1 and status not in ('cancelled', 'missed') and starts_at < $3::timestamptz + interval '7 days' and ends_at > $2::timestamptz - interval '7 days'", [personId, start, end])).rows;
-  const shape = (a: Date, b: Date, breakMinutes: number) => ({ date: localParts(a).date, start: localParts(a).time, end: localParts(b).time, breakMinutes });
-  out.push(...timeConflicts(shape(start, end, 0), near.map((n) => shape(n.starts_at, n.ends_at, n.break_minutes)), { minRestHours: 11, weeklyHoursLimit: 48 }));
-  const day = localParts(start).date, last = localParts(end).date;
-  if ((await db.query("select 1 from items where kind = 'leave' and person_id = $1 and status = 'approved' and data->>'startDate' <= $3 and data->>'endDate' >= $2", [personId, day, last])).rowCount) out.push({ message: "They have approved leave on that day.", blocking: true });
-  const licences = (await db.query("select status, to_char(expires_on, 'YYYY-MM-DD') as day from items where kind = 'licence' and person_id = $1 and title like 'SIA %'", [personId])).rows;
-  const good = licences.some((l) => l.status === "valid" && (!l.day || l.day >= last));
-  if (!good) out.push(licences.length ? { message: "Their SIA licence is not checked, or runs out before the shift ends.", blocking: true } : { message: "No SIA licence is on file for them.", blocking: false });
+type Candidate = { personId: string; siteId: string; start: Date; end: Date; breakMinutes: number };
+export type Problem = { message: string; blocking: boolean };
+/**
+ * Every reason this person should not work this shift. Blocking ones stop it. The rest are shown, and recorded if someone goes ahead anyway.
+ * Checks that belong to a module the company does not use are left out, so an empty register never stops a rota.
+ */
+async function eligibility(db: PoolClient, p: Principal, c: Candidate): Promise<Problem[]> {
+  const out: Problem[] = [];
+  const stop = (message: string) => out.push({ message, blocking: true }), warn = (message: string) => out.push({ message, blocking: false });
+  const permanentPresence = p.settings.permanentPresence === true;
+  const others: Worked[] = (await db.query("select starts_at as start, ends_at as end, break_minutes from shifts where person_id = $1 and status not in ('cancelled', 'missed') and starts_at > $2::timestamptz - make_interval(weeks => $3) and starts_at < $2::timestamptz + interval '8 days'", [c.personId, c.end, averagingWeeks(permanentPresence) + 1])).rows.map((r) => ({ start: r.start, end: r.end, breakMinutes: r.break_minutes }));
+  const shape = (w: Worked) => ({ date: localParts(w.start).date, start: localParts(w.start).time, end: localParts(w.end).time, breakMinutes: w.breakMinutes });
+  out.push(...timeConflicts(shape(c), others.map(shape), { minRestHours: 11, weeklyHoursLimit: Infinity }));
+  const day = localParts(c.start).date, last = localParts(c.end).date, opens = addDays(last, -7 * averagingWeeks(permanentPresence));
+  const items = (await db.query("select kind, title, status, data, site_id, to_char(expires_on, 'YYYY-MM-DD') as expires from items where person_id = $1 and kind in ('leave', 'absence', 'licence', 'right-to-work', 'induction', 'restriction', 'screening')", [c.personId])).rows as { kind: string; title: string; status: string; data: Record<string, string | number>; site_id: string | null; expires: string | null }[];
+  const of = (kind: string) => items.filter((i) => i.kind === kind), covers = (i: { status: string; expires: string | null }) => i.status === "valid" && (!i.expires || i.expires >= last);
+  const site = (await db.query("select licence_type, induction_required from sites where id = $1", [c.siteId])).rows[0];
+  const person = (await db.query("select opted_out_on from people where id = $1", [c.personId])).rows[0];
+
+  const leave = of("leave").filter((l) => l.status === "approved");
+  const leaveDays = leave.reduce((n, l) => { const a = String(l.data.startDate) > opens ? String(l.data.startDate) : opens, b = String(l.data.endDate) < last ? String(l.data.endDate) : last; return n + Math.max(0, (Date.parse(b) - Date.parse(a)) / 86_400_000 + 1); }, 0);
+  out.push(...workingTimeConflicts(c, others, { permanentPresence, optedOut: !!person?.opted_out_on, leaveDays }));
+  if (p.has("people")) {
+    if (leave.some((l) => String(l.data.startDate) <= last && String(l.data.endDate) >= day)) stop("They have approved leave on that day.");
+    if (of("absence").some((a) => a.status === "active" && a.data.absenceType === "Sickness" && String(a.data.startDate) <= last && (!a.data.endDate || String(a.data.endDate) >= day))) stop("They are recorded as off sick.");
+    if (of("restriction").some((r) => r.status === "active" && (!r.site_id || r.site_id === c.siteId) && (!r.expires || r.expires >= day))) stop("They have a restriction on working at that site.");
+  }
+  if (p.has("compliance")) {
+    const licences = of("licence").filter((l) => l.title.startsWith("SIA ")), wanted = String(site?.licence_type ?? "");
+    const right = licences.filter((l) => !wanted || l.title === wanted);
+    if (!right.some(covers)) { if (licences.length || wanted) stop(wanted && !right.length ? `This site needs ${wanted}, and they do not have it on file.` : "Their SIA licence is not checked, or runs out before the shift ends."); else warn("No SIA licence is on file for them."); }
+    const rights = of("right-to-work").filter((r) => r.status !== "withdrawn");
+    if (!rights.length) warn("No right-to-work check is on file for them.");
+    else if (!rights.some(covers)) stop("Their right-to-work check is not complete, or runs out before the shift ends.");
+    else {
+      const limits = rights.filter(covers).map((r) => Number(r.data.weeklyLimit ?? 0)), limit = limits.some((n) => !n) ? 0 : Math.max(...limits);
+      const monday = fromLondon(addDays(day, -((new Date(day).getUTCDay() + 6) % 7)), "00:00");
+      if (limit && weekHours([...others, c], monday) > limit) stop(`This takes them over the ${limit} hours a week their right to work allows.`);
+    }
+    if (of("screening").some((x) => x.status === "refused")) stop("They were not cleared by screening.");
+    if (site?.induction_required && !of("induction").some((i) => i.site_id === c.siteId && covers(i))) warn("They have not had an induction for this site.");
+  }
   return out;
+}
+/** Refuses a blocked shift, and an unconfirmed one with warnings. Returns the warnings that were accepted. */
+async function clearToWork(db: PoolClient, p: Principal, c: Candidate, accept: boolean): Promise<string[]> {
+  const person = (await db.query("select site_ids, role from people where id = $1 and active", [c.personId])).rows[0];
+  if (!person) throw notFoundError("That person");
+  if (person.role !== "administrator" && !person.site_ids.includes(c.siteId)) throw new HttpError(409, "They are not assigned to that site. Add the site to their profile first.");
+  await db.query("select pg_advisory_xact_lock(hashtext($1))", [c.personId]);
+  const problems = await eligibility(db, p, c), text = (list: Problem[]) => list.map((x) => x.message).join(" "), blocked = problems.filter((x) => x.blocking);
+  if (blocked.length) throw new HttpError(409, text(blocked));
+  if (problems.length && !accept) throw new HttpError(409, `${text(problems)} Tick "Go ahead anyway" to save it.`, { code: "warnings" });
+  return problems.map((x) => x.message);
 }
 
 const create = action(z.object({ siteId: z.uuid(), personId: z.uuid(), date: z.iso.date(), start: z.iso.time({ precision: -1 }), end: z.iso.time({ precision: -1 }), breakMinutes: z.coerce.number().int().min(0).max(240).default(0), overtime: z.coerce.boolean().default(false), acceptWarnings: z.coerce.boolean().default(false) }),
   async ({ p, db, audit }, i) => {
     need(p, "workforce.manage");
     if (!p.siteIds.includes(i.siteId)) throw refuse("You are not assigned to that site");
-    const person = (await db.query("select site_ids, role from people where id = $1 and active", [i.personId])).rows[0];
-    if (!person) throw notFoundError("That person");
-    if (person.role !== "administrator" && !person.site_ids.includes(i.siteId)) throw new HttpError(409, "They are not assigned to that site. Add the site to their profile first.");
     const starts = fromLondon(i.date, i.start);
     let ends = fromLondon(i.date, i.end);
     if (ends <= starts) ends = fromLondon(new Date(Date.parse(i.date) + 86_400_000).toISOString().slice(0, 10), i.end);
-    await db.query("select pg_advisory_xact_lock(hashtext($1))", [i.personId]);
-    const problems = await eligibility(db, i.personId, starts, ends);
-    const blocked = problems.filter((x) => x.blocking);
-    if (blocked.length) throw new HttpError(409, blocked.map((x) => x.message).join(" "));
-    if (problems.length && !i.acceptWarnings) throw new HttpError(409, `${problems.map((x) => x.message).join(" ")} Tick "Go ahead anyway" to save it.`, { code: "warnings" });
+    const accepted = await clearToWork(db, p, { personId: i.personId, siteId: i.siteId, start: starts, end: ends, breakMinutes: i.breakMinutes }, i.acceptWarnings);
     const { rows } = await db.query("insert into shifts (organisation_id, site_id, person_id, starts_at, ends_at, break_minutes, overtime) values ($1, $2, $3, $4, $5, $6, $7) returning id", [p.organisationId, i.siteId, i.personId, starts, ends, i.breakMinutes, i.overtime]);
-    await audit("shift.created", { type: "shift", id: rows[0].id }, { warningsAccepted: problems.map((x) => x.message) });
+    await audit("shift.created", { type: "shift", id: rows[0].id }, { warningsAccepted: accepted });
     await notify(db, p.organisationId, [i.personId], { title: "You have a new shift", href: "/field/shifts" });
     return { id: rows[0].id };
   });
@@ -68,6 +104,10 @@ const start = action(timed, async ({ p, db, audit }, { id, at }) => {
   const when = acceptedTime(at, new Date());
   if (when.getTime() < s.starts_at.getTime() - 3_600_000) throw new HttpError(409, "You can start this shift from one hour before it begins");
   if (when > s.ends_at) throw new HttpError(409, "That shift has already ended. Ask your supervisor to correct it.");
+  // Instructions that must be signed first. A start made without signal is still accepted, or the officer's hours would be lost, and is flagged.
+  const unsigned = await unsignedBeforeBooking(db, p, s.site_id);
+  if (unsigned.length && Date.now() - when.getTime() < 120_000) throw new HttpError(409, `Read and sign "${unsigned[0].title}" before you start.`, { code: "sign-first" });
+  if (unsigned.length) await audit("shift.started_unsigned", { type: "shift", id }, { documents: unsigned.map((d) => d.title) });
   await db.query("update shifts set status = 'on', started_at = $2 where id = $1", [id, when]);
   await audit("shift.started", { type: "shift", id }, { at: when });
 });
@@ -102,6 +142,46 @@ const cancel = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id 
   await notify(db, p.organisationId, [s.person_id], { title: "One of your shifts was cancelled", href: "/field/shifts" });
 });
 
+/** Gives a shift to someone else: the old one is cancelled and the new one goes through every check. */
+const cover = action(z.object({ id: z.uuid(), personId: z.uuid(), acceptWarnings: z.coerce.boolean().default(false) }), async ({ p, db, audit }, i) => {
+  need(p, "workforce.manage");
+  const s = await load(db, p, i.id);
+  if (!["scheduled", "missed"].includes(s.status) || s.ends_at <= new Date()) throw new HttpError(409, "That shift can no longer be given to someone else");
+  if (s.person_id === i.personId) throw new HttpError(400, "Choose someone else");
+  const accepted = await clearToWork(db, p, { personId: i.personId, siteId: s.site_id, start: s.starts_at, end: s.ends_at, breakMinutes: s.break_minutes }, i.acceptWarnings);
+  await db.query("update shifts set status = 'cancelled' where id = $1", [i.id]);
+  const { rows } = await db.query("insert into shifts (organisation_id, site_id, person_id, starts_at, ends_at, break_minutes, overtime) values ($1, $2, $3, $4, $5, $6, $7) returning id", [p.organisationId, s.site_id, i.personId, s.starts_at, s.ends_at, s.break_minutes, s.overtime]);
+  await audit("shift.covered", { type: "shift", id: rows[0].id }, { from: s.person_id, to: i.personId, replaces: i.id, warningsAccepted: accepted });
+  await notify(db, p.organisationId, [i.personId], { title: "You have a new shift", href: "/field/shifts" });
+  await notify(db, p.organisationId, [s.person_id], { title: "One of your shifts was given to someone else", href: "/field/shifts" });
+  return { id: rows[0].id };
+});
+/** Everyone assigned to the site, best placed first: clear to work, then with warnings, then blocked with the reason. */
+export const findCover = (p: Principal, id: string) => inTenant(p, async ({ db }) => {
+  need(p, "workforce.manage");
+  const shift = (await db.query<ShiftRow>(`${select} where h.id = $1`, [id])).rows[0];
+  if (!shift || !p.siteIds.includes(shift.site_id)) throw notFoundError("That shift");
+  const people = (await db.query("select x.id, x.display_name as name, (select i.title from items i where i.kind = 'availability' and i.person_id = x.id and i.status = 'active' order by i.updated_at desc limit 1) as availability from people x where x.active and x.role = 'officer' and $1 = any(x.site_ids) and x.id <> $2 order by x.display_name", [shift.site_id, shift.person_id])).rows as { id: string; name: string; availability: string | null }[];
+  const list = [];
+  for (const x of people) list.push({ ...x, problems: await eligibility(db, p, { personId: x.id, siteId: shift.site_id, start: shift.starts_at, end: shift.ends_at, breakMinutes: shift.break_minutes }) });
+  const rank = (x: { problems: Problem[] }) => (x.problems.some((y) => y.blocking) ? 100 : x.problems.length);
+  return { shift, people: list.sort((a, b) => rank(a) - rank(b)) };
+});
+/** Published instructions for this site, or for everyone, that must be signed before a shift starts and that this person has not signed. */
+export async function unsignedBeforeBooking(db: PoolClient, p: Principal, siteId: string): Promise<{ id: string; title: string }[]> {
+  if (!p.has("documents")) return [];
+  return (await db.query("select d.id, d.title from documents d where d.status = 'published' and d.before_booking and (d.site_id is null or d.site_id = $1) and not exists (select 1 from document_signatures g where g.document_id = d.id and g.version = d.current_version and g.person_id = $2) order by d.title", [siteId, p.id])).rows;
+}
+
+/** Who is working today and whether their papers are in order: one line a person, for an assessor or a client. */
+export type Ready = { id: string; name: string; site: string; status: string; licence: string | null; rightToWork: string | null; screening: string | null; induction: string | null };
+export const readiness = (p: Principal) => inTenant(p, async ({ db }): Promise<Ready[]> => {
+  need(p, "compliance.manage", "compliance");
+  const day = localParts(new Date()).date, state = (kind: string, extra = "") => `(select case when bool_or(i.status in ('valid', 'cleared') and (i.expires_on is null or i.expires_on >= $3::date)) then 'good' when bool_or(i.status = 'limited' and (i.expires_on is null or i.expires_on >= $3::date)) then 'limited' when count(*) > 0 then 'bad' end from items i where i.kind = '${kind}' and i.person_id = h.person_id and i.status <> 'withdrawn' ${extra})`;
+  return (await db.query(`select h.id, x.display_name as name, s.name as site, h.status, ${state("licence", "and i.title like 'SIA %' and (s.licence_type = '' or i.title = s.licence_type)")} as licence, ${state("right-to-work")} as "rightToWork", ${state("screening")} as screening, case when s.induction_required then coalesce(${state("induction", "and i.site_id = h.site_id")}, 'none') else 'not needed' end as induction
+    from shifts h join people x on x.id = h.person_id join sites s on s.id = h.site_id where h.starts_at < $2 and h.ends_at > $1 and h.status not in ('cancelled', 'missed') and h.site_id = any($4::uuid[]) order by s.name, x.display_name`, [fromLondon(day, "00:00"), fromLondon(addDays(day, 1), "00:00"), day, p.siteIds])).rows;
+});
+
 const scan = action(z.object({ id: z.uuid(), checkpointId: z.uuid(), code: z.string().trim().max(200).default(""), at: z.iso.datetime().optional() }), async ({ p, db }, i) => {
   if ((await db.query("select 1 from patrol_scans where id = $1", [i.id])).rowCount) return;
   const c = (await db.query("select site_id, data from items where id = $1 and kind = 'checkpoint' and status = 'active'", [i.checkpointId])).rows[0];
@@ -109,7 +189,7 @@ const scan = action(z.object({ id: z.uuid(), checkpointId: z.uuid(), code: z.str
   if (c.data.code && String(c.data.code).trim().toLowerCase() !== i.code.toLowerCase()) throw new HttpError(409, "That code does not match this checkpoint");
   await db.query("insert into patrol_scans (id, organisation_id, checkpoint_id, site_id, person_id, scanned_at) values ($1, $2, $3, $4, $5, $6)", [i.id, p.organisationId, i.checkpointId, c.site_id, p.id, acceptedTime(i.at, new Date())]);
 });
-export const shiftActions = { "shift.create": create, "shift.start": start, "shift.finish": finish, "shift.approve": approve, "shift.cancel": cancel, "patrol.scan": scan };
+export const shiftActions = { "shift.create": create, "shift.start": start, "shift.finish": finish, "shift.approve": approve, "shift.cancel": cancel, "shift.cover": cover, "patrol.scan": scan };
 
 export type CheckpointRow = { id: string; name: string; site_id: string; site_name: string; needs_code: boolean; last_at: Date | null; last_by: string | null };
 export const listCheckpoints = (p: Principal) => inTenant(p, async ({ db }) =>
