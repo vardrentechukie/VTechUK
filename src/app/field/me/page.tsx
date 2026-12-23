@@ -1,0 +1,27 @@
+import { registerKinds } from "@/domain/register-kinds";
+import { dateText } from "@/domain/time";
+import { ActionForm } from "@/components/form";
+import { PushButton, SignOut } from "@/components/live";
+import { Notes } from "@/components/notes";
+import { kindFields } from "@/components/kind-fields";
+import { State, pounds } from "@/components/ui";
+import { listDocuments } from "@/server/evidence";
+import { myNotes } from "@/server/me";
+import { myStatements } from "@/server/payroll";
+import { signedIn } from "@/server/principal";
+import { listItems } from "@/server/registers";
+export default async function Me() {
+  const p = await signedIn();
+  const kinds = registerKinds.filter((k) => k.self && k.id !== "task" && (!k.module || p.has(k.module)));
+  const [notes, docs, pay, ...lists] = await Promise.all([myNotes(p), listDocuments(p), p.has("payroll") ? myStatements(p) : [], ...kinds.map((k) => listItems(p, k.id, { mine: true }))]);
+  const toSign = docs.filter((d) => d.status === "published" && d.needs_signature && !d.signed);
+  return <><div className="row between"><h1>{p.name}</h1><SignOut person={p.id} /></div>
+    {toSign.length > 0 && <section className="panel m-lilac tint stack"><h2>To read and sign</h2>{toSign.map((d) => <a key={d.id} className="strong" href={`/field/documents/${d.id}`}>{d.title}</a>)}</section>}
+    <section className="panel flush"><h2>Notifications</h2>{process.env.VAPID_PUBLIC_KEY && <div style={{ padding: "0 20px 12px" }}><PushButton publicKey={process.env.VAPID_PUBLIC_KEY} /></div>}<Notes notes={notes.slice(0, 12)} /></section>
+    <a className="panel strong" href="/field/shifts">Your shifts</a>
+    {kinds.map((k, i) => (lists[i].length > 0 || k.self === "create") && <details key={k.id} className="panel"><summary>{k.plural}{lists[i].length > 0 && ` (${lists[i].length})`}</summary><div className="stack">
+      {lists[i].map((x) => <div key={x.id} className="row between"><span>{x.title}{x.expires_on && <span className="small muted" style={{ display: "block" }}>{k.expiry} {dateText(x.expires_on)}</span>}{x.data.startDate && <span className="small muted" style={{ display: "block" }}>{dateText(String(x.data.startDate))}</span>}</span><State is={x.status} kind={k} /></div>)}
+      {k.self === "create" && <><h3>Add {k.label.toLowerCase()}</h3>{k.note && <p className="small muted">{k.note}</p>}<ActionForm target={{ action: "item.create" }} extra={{ kind: k.id }} submit="Send" saved="Sent" fields={kindFields(k)} /></>}</div></details>)}
+    {pay.length > 0 && <section className="panel flush"><h2>Pay statements</h2><ul className="list">{pay.map((r) => <li key={r.id}><a href={`/api/files/statement/${r.id}/me`}>{dateText(r.period_start)} to {dateText(r.period_end)}</a><span>{pounds(r.gross)} gross</span></li>)}</ul></section>}
+    {docs.length > 0 && <section className="panel flush"><h2>Documents</h2><ul className="list">{docs.filter((d) => d.status === "published").map((d) => <li key={d.id}><a href={`/field/documents/${d.id}`}>{d.title}</a><span className="small muted">{d.signed ? "Signed" : d.category}</span></li>)}</ul></section>}</>;
+}

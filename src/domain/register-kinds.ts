@@ -1,0 +1,102 @@
+import { z } from "zod";
+import type { Capability, ModuleId } from "./access.ts";
+
+/** Registers share one storage and one set of screens. Adding a kind here adds its list, form, history, permissions and expiry checks. */
+export type KindField = { key: string; label: string; type: "text" | "long" | "date" | "number" | "money" | "select"; required?: boolean; options?: readonly string[]; hint?: string };
+export type KindStatus = { id: string; label: string; tone: "neutral" | "good" | "warn" | "bad" };
+export type KindMove = { from: readonly string[]; to: string; label: string; confirm?: string };
+export type RegisterKindDef = {
+  id: string; label: string; plural: string; prefix: string; group: "People" | "Compliance" | "Operations" | "Intelligence" | "Clients" | "Payroll"; module?: ModuleId;
+  /** Who can see everyone's entries and manage them. */
+  manage: Capability;
+  /** The person an entry is about can see it; with "create" they can also add their own. */
+  self?: "read" | "create";
+  /** Everyone in the organisation can read it. */
+  open?: boolean;
+  person?: boolean; site?: boolean; expiry?: string;
+  titleFrom: string; fields: readonly KindField[]; statuses: readonly KindStatus[]; moves: readonly KindMove[]; note?: string;
+};
+
+const t = (key: string, label: string, required = false, hint?: string): KindField => ({ key, label, type: "text", required, hint });
+const long = (key: string, label: string, required = false): KindField => ({ key, label, type: "long", required });
+const date = (key: string, label: string, required = false): KindField => ({ key, label, type: "date", required });
+const num = (key: string, label: string, required = false): KindField => ({ key, label, type: "number", required });
+const money = (key: string, label: string): KindField => ({ key, label, type: "money", required: true });
+const pick = (key: string, label: string, options: readonly string[]): KindField => ({ key, label, type: "select", options, required: true });
+const s = (id: string, label: string, tone: KindStatus["tone"] = "neutral"): KindStatus => ({ id, label, tone });
+
+const checked = { statuses: [s("unchecked", "To check", "warn"), s("valid", "Valid", "good"), s("expired", "Expired", "bad"), s("withdrawn", "Withdrawn")], moves: [
+  { from: ["unchecked", "expired"], to: "valid", label: "Mark as checked", confirm: "This records that you have checked the original." }, { from: ["valid", "unchecked", "expired"], to: "withdrawn", label: "Withdraw" }] };
+const decided = { statuses: [s("submitted", "Awaiting decision", "warn"), s("approved", "Approved", "good"), s("declined", "Declined", "bad"), s("cancelled", "Cancelled")], moves: [
+  { from: ["submitted"], to: "approved", label: "Approve" }, { from: ["submitted"], to: "declined", label: "Decline" }, { from: ["submitted", "approved"], to: "cancelled", label: "Cancel" }] };
+const paid = { ...decided, statuses: [...decided.statuses, s("paid", "Included in pay", "good")] };
+const live = { statuses: [s("active", "Active", "good"), s("closed", "Closed")], moves: [{ from: ["active"], to: "closed", label: "Close" }, { from: ["closed"], to: "active", label: "Reopen" }] };
+const todo = { statuses: [s("open", "Open", "warn"), s("done", "Done", "good")], moves: [{ from: ["open"], to: "done", label: "Mark done" }, { from: ["done"], to: "open", label: "Reopen" }] };
+
+export const registerKinds: readonly RegisterKindDef[] = [
+  { id: "leave", label: "Leave request", plural: "Leave", prefix: "LVE", group: "People", module: "people", manage: "workforce.manage", self: "create", person: true, titleFrom: "leaveType", ...decided,
+    fields: [pick("leaveType", "Type", ["Annual leave", "Maternity", "Paternity", "Compassionate", "Unpaid", "Time off in lieu", "Other"]), date("startDate", "First day", true), date("endDate", "Last day", true), num("hours", "Hours of leave", true), long("notes", "Notes")] },
+  { id: "absence", label: "Absence", plural: "Absence", prefix: "ABS", group: "People", module: "people", manage: "workforce.manage", self: "create", person: true, titleFrom: "absenceType", ...live, note: "Record the fact of absence only. Do not record a medical condition here.",
+    fields: [pick("absenceType", "Type", ["Sickness", "Lateness", "Missed shift", "Other"]), date("startDate", "First day", true), date("endDate", "Last day")] },
+  { id: "availability", label: "Availability", plural: "Availability", prefix: "AVL", group: "People", module: "people", manage: "workforce.manage", self: "create", person: true, titleFrom: "pattern", ...live,
+    fields: [t("pattern", "When you can work", true, "For example: Monday to Thursday, nights"), date("fromDate", "From"), date("untilDate", "Until")] },
+  { id: "onboarding", label: "Onboarding step", plural: "Onboarding", prefix: "ONB", group: "People", module: "people", manage: "workforce.manage", self: "read", person: true, titleFrom: "step", ...todo,
+    fields: [pick("step", "Step", ["Personal details", "Right to work", "Vetting", "Licence check", "Contract", "Payroll details", "Uniform and equipment", "Site induction"]), date("dueDate", "Due"), long("notes", "Notes")] },
+  { id: "equipment", label: "Equipment", plural: "Equipment", prefix: "EQP", group: "People", module: "people", manage: "workforce.manage", self: "read", person: true, titleFrom: "item", fields: [t("item", "Item", true), t("serial", "Serial number"), date("issuedOn", "Issued")],
+    statuses: [s("issued", "Issued", "good"), s("returned", "Returned"), s("lost", "Lost", "bad")], moves: [{ from: ["issued"], to: "returned", label: "Mark returned" }, { from: ["issued"], to: "lost", label: "Mark lost" }] },
+
+  { id: "licence", label: "Licence", plural: "Licences", prefix: "LIC", group: "Compliance", module: "compliance", manage: "compliance.manage", self: "read", person: true, expiry: "Expires", titleFrom: "licenceType", ...checked, note: "Check every licence against the SIA public register before marking it as checked.",
+    fields: [pick("licenceType", "Type", ["SIA Door Supervision", "SIA Security Guarding", "SIA CCTV", "SIA Close Protection", "SIA Cash and Valuables in Transit", "SIA Key Holding", "Driving licence", "Other"]), t("number", "Licence number", true)] },
+  { id: "training", label: "Training", plural: "Training", prefix: "TRN", group: "Compliance", module: "compliance", manage: "compliance.manage", self: "read", person: true, expiry: "Refresher due", titleFrom: "course", ...checked,
+    fields: [t("course", "Course", true), t("provider", "Provider"), date("completedOn", "Completed", true)] },
+  { id: "right-to-work", label: "Right-to-work check", plural: "Right to work", prefix: "RTW", group: "Compliance", module: "compliance", manage: "compliance.manage", person: true, expiry: "Follow-up due", titleFrom: "method", ...checked, note: "Record that the check was done and when. Do not record document or share code numbers.",
+    fields: [pick("method", "How it was checked", ["Original document", "Home Office online check", "Identity service provider"]), date("checkedOn", "Checked on", true)] },
+  { id: "site-assurance", label: "Site assurance item", plural: "Site assurance", prefix: "ASR", group: "Compliance", module: "compliance", manage: "compliance.manage", site: true, expiry: "Review due", titleFrom: "item", ...checked,
+    fields: [t("item", "Item", true, "For example: risk assessment, assignment instructions, fire plan"), t("owner", "Owner")] },
+
+  { id: "checkpoint", label: "Patrol checkpoint", plural: "Patrol checkpoints", prefix: "CHK", group: "Operations", manage: "ops.manage", open: true, site: true, titleFrom: "name", ...live, note: "Set a code and print it at the checkpoint, so a visit can only be recorded by someone standing there.",
+    fields: [t("name", "Checkpoint", true), num("order", "Order on the route"), t("code", "Code shown at the checkpoint")] },
+  { id: "task", label: "Task", plural: "Tasks", prefix: "TSK", group: "Operations", manage: "ops.manage", self: "read", person: true, site: true, expiry: "Due", titleFrom: "task", ...todo, fields: [t("task", "Task", true), long("detail", "Detail")] },
+  { id: "briefing", label: "Briefing", plural: "Briefings", prefix: "BRF", group: "Operations", manage: "ops.manage", open: true, site: true, titleFrom: "subject", ...live, fields: [t("subject", "Subject", true), long("detail", "Briefing", true)] },
+  { id: "key", label: "Key or access card", plural: "Keys", prefix: "KEY", group: "Operations", manage: "ops.manage", person: true, site: true, titleFrom: "name", fields: [t("name", "Key or card", true), t("tag", "Tag number")],
+    statuses: [s("in", "In the safe", "good"), s("out", "Signed out", "warn"), s("lost", "Lost", "bad")], moves: [{ from: ["in"], to: "out", label: "Sign out" }, { from: ["out"], to: "in", label: "Sign in" }, { from: ["in", "out"], to: "lost", label: "Report lost" }] },
+  { id: "property", label: "Found property", plural: "Found property", prefix: "PRP", group: "Operations", manage: "ops.manage", site: true, titleFrom: "item", fields: [t("item", "Item", true), date("foundOn", "Found on", true), t("foundWhere", "Where"), t("storedAt", "Stored at")],
+    statuses: [s("held", "Held", "warn"), s("returned", "Returned to owner", "good"), s("disposed", "Disposed of")], moves: [{ from: ["held"], to: "returned", label: "Return to owner" }, { from: ["held"], to: "disposed", label: "Dispose of", confirm: "This records that the property has left your care." }] },
+
+  { id: "subject", label: "Person of interest", plural: "Persons", prefix: "PER", group: "Intelligence", module: "intelligence", manage: "intel.use", titleFrom: "name", ...live, expiry: "Review due", note: "Record only what is necessary for a stated security purpose, and set a review date.",
+    fields: [t("name", "Name or description", true), long("grounds", "Why this is held", true), t("source", "Source")] },
+  { id: "vehicle", label: "Vehicle", plural: "Vehicles", prefix: "VEH", group: "Intelligence", module: "intelligence", manage: "intel.use", titleFrom: "registration", ...live, expiry: "Review due", fields: [t("registration", "Registration", true), t("description", "Make, model, colour"), long("grounds", "Why this is held", true)] },
+  { id: "exclusion", label: "Exclusion", plural: "Exclusions", prefix: "EXC", group: "Intelligence", module: "intelligence", manage: "intel.use", site: true, titleFrom: "name", ...live, expiry: "Ends", fields: [t("name", "Name", true), long("grounds", "Reason", true), t("authorisedBy", "Authorised by", true)] },
+
+  { id: "client", label: "Client", plural: "Clients", prefix: "CLI", group: "Clients", module: "clients", manage: "clients.manage", titleFrom: "name", ...live, fields: [t("name", "Client", true), t("contactName", "Main contact"), t("contactEmail", "Contact email"), t("contactPhone", "Contact phone")] },
+  { id: "contract", label: "Contract", plural: "Contracts", prefix: "CTR", group: "Clients", module: "clients", manage: "clients.manage", site: true, expiry: "Ends", titleFrom: "client", ...live, fields: [t("client", "Client", true), date("startsOn", "Starts", true), num("weeklyHours", "Contracted hours a week"), long("terms", "Key terms")] },
+
+  { id: "allowance", label: "Allowance", plural: "Allowances", prefix: "ALW", group: "Payroll", module: "payroll", manage: "payroll.manage", self: "read", person: true, titleFrom: "label", ...paid, fields: [t("label", "Allowance", true), money("amount", "Amount (£)"), date("onDate", "Date", true)] },
+  { id: "expense", label: "Expense", plural: "Expenses", prefix: "EXP", group: "Payroll", module: "payroll", manage: "payroll.manage", self: "create", person: true, titleFrom: "label", ...paid, fields: [t("label", "Expense", true), money("amount", "Amount (£)"), date("onDate", "Date", true)] },
+  { id: "deduction", label: "Deduction", plural: "Deductions", prefix: "DED", group: "Payroll", module: "payroll", manage: "payroll.manage", self: "read", person: true, titleFrom: "label", ...paid, note: "Only deductions the employee has agreed to in writing, or that the law requires.",
+    fields: [t("label", "Deduction", true), money("amount", "Amount (£)"), date("onDate", "Date", true)] },
+];
+
+export const kindDef = (id: string) => registerKinds.find((k) => k.id === id);
+
+const isoDate = z.iso.date("Enter a date");
+/** The validator for one kind's fields. Unknown keys are dropped; empty optional values are left out. */
+export function dataSchema(kind: RegisterKindDef) {
+  const shape: Record<string, z.ZodType> = {};
+  for (const f of kind.fields) {
+    const base: z.ZodType =
+      f.type === "date" ? isoDate
+      : f.type === "number" ? z.coerce.number("Enter a number").min(0).max(100_000)
+      : f.type === "money" ? z.string().trim().regex(/^\d{1,6}(\.\d{1,2})?$/, "Enter an amount in pounds, for example 12.50")
+      : f.type === "select" ? z.enum((f.options ?? []) as [string, ...string[]], "Choose one")
+      : z.string().trim().min(1, `${f.label} is needed`).max(f.type === "long" ? 5000 : 200);
+    shape[f.key] = f.required ? base : z.preprocess((v) => (v === "" || v === null ? undefined : v), base.optional());
+  }
+  return z.object(shape);
+}
+
+/** Days until a date, by calendar day in London. Negative once past. */
+export function daysUntil(isoDay: string, now: Date): number {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(now);
+  return Math.round((Date.parse(isoDay) - Date.parse(today)) / 86_400_000);
+}

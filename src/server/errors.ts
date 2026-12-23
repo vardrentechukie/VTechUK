@@ -1,18 +1,17 @@
 export class HttpError extends Error {
-  constructor(
-    readonly status: 400 | 401 | 403 | 404 | 409,
-    message: string,
-    readonly issues?: unknown,
-  ) {
+  constructor(readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 429 | 503, message: string, readonly extra: { code?: string; issues?: { path: string; message: string }[] } = {}) {
     super(message);
   }
 }
+export const refuse = (message = "You do not have access to do that") => new HttpError(403, message);
+export const notFoundError = (what = "That entry") => new HttpError(404, `${what} was not found, or you do not have access to it`);
 
 export function errorResponse(error: unknown): Response {
-  if (error instanceof HttpError) {
-    return Response.json({ error: error.message, issues: error.issues ?? null }, { status: error.status });
-  }
-  // Never echo internal details to the browser. The full error goes to Cloud Logging.
+  if (error instanceof HttpError) return Response.json({ error: error.message, ...error.extra }, { status: error.status });
+  // Database refusals that a person can act on. Details stay in the log.
+  const code = (error as { code?: string } | null)?.code;
+  if (code === "23505") return Response.json({ error: "That already exists." }, { status: 409 });
+  if (code === "23503") return Response.json({ error: "Something this refers to does not exist in your organisation." }, { status: 400 });
   console.error(error);
-  return Response.json({ error: "Something went wrong. Try again." }, { status: 500 });
+  return Response.json({ error: "Something went wrong on our side. Try again." }, { status: 500 });
 }

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Optional: your own addresses, behind Google's load balancer with request limits. usage: infra/domain.sh PROJECT_ID app.example.com platform.example.com
+# Afterwards point both names at the address it prints, and deploy again with _BEHIND_LB=1 and _INGRESS=internal-and-cloud-load-balancing.
+set -euo pipefail
+P="${1:?}"; APP="${2:?}"; PLAT="${3:?}"; R="${REGION:-europe-west2}"
+g() { gcloud --project="$P" --quiet "$@"; }
+new() { local what="$1" name="$2"; shift 2; g compute $what describe "$name" --global >/dev/null 2>&1 || g compute $what create "$name" --global "$@"; }
+g compute security-policies describe vtechuk-armor >/dev/null 2>&1 || {
+  g compute security-policies create vtechuk-armor
+  g compute security-policies rules create 1000 --security-policy=vtechuk-armor --expression="request.path.startsWith('/api/session') || request.path.startsWith('/api/files/share') || request.path.startsWith('/share')" --action=throttle --rate-limit-threshold-count=120 --rate-limit-threshold-interval-sec=60 --conform-action=allow --exceed-action=deny-429 --enforce-on-key=IP
+}
+for s in vtechuk vtechuk-platform; do
+  g compute network-endpoint-groups describe "$s-neg" --region="$R" >/dev/null 2>&1 || g compute network-endpoint-groups create "$s-neg" --region="$R" --network-endpoint-type=serverless --cloud-run-service="$s"
+  if ! g compute backend-services describe "$s-backend" --global >/dev/null 2>&1; then
+    g compute backend-services create "$s-backend" --global --load-balancing-scheme=EXTERNAL_MANAGED
+    g compute backend-services add-backend "$s-backend" --global --network-endpoint-group="$s-neg" --network-endpoint-group-region="$R"
+    g compute backend-services update "$s-backend" --global --security-policy=vtechuk-armor
+  fi
+done
+new addresses vtechuk-ip --ip-version=IPV4
+new ssl-certificates vtechuk-cert --domains="$APP,$PLAT"
+if ! g compute url-maps describe vtechuk-map --global >/dev/null 2>&1; then
+  g compute url-maps create vtechuk-map --global --default-service=vtechuk-backend
+  g compute url-maps add-path-matcher vtechuk-map --global --path-matcher-name=platform --default-service=vtechuk-platform-backend --new-hosts="$PLAT"
+fi
+new target-https-proxies vtechuk-https --url-map=vtechuk-map --ssl-certificates=vtechuk-cert
+new forwarding-rules vtechuk-rule --load-balancing-scheme=EXTERNAL_MANAGED --address=vtechuk-ip --target-https-proxy=vtechuk-https --ports=443
+echo "Point $APP and $PLAT at $(g compute addresses describe vtechuk-ip --global --format='value(address)'). The certificate starts working once both do."

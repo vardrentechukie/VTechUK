@@ -1,219 +1,186 @@
 import "server-only";
-import { randomInt } from "node:crypto";
-import { can, readScope } from "@/domain/access";
-import { allowedTransition, isFinal, type RecordStatus } from "@/domain/lifecycle";
-import { nextDueAt } from "@/domain/lone-worker";
-import { amendRecordInput, createRecordInput, referencePrefix, transitionInput, type RecordType } from "@/domain/record-input";
-import { HttpError } from "./errors";
-import { getPool, withTenant } from "./db";
-import type { Principal } from "./principal";
 import type { PoolClient } from "pg";
+import { z } from "zod";
+import { movesFor, recordStatuses, type RecordStatus } from "@/domain/lifecycle";
+import { nextDueAt } from "@/domain/lone-worker";
+import { acceptedTime, amendRecordInput, createRecordInput, recordTypes, typeDef, type RecordType } from "@/domain/record-input";
+import { action, inTenant, newReference, writeAudit, type Ctx } from "./action";
+import { HttpError, notFoundError, refuse } from "./errors";
+import { notify, peopleCovering } from "./notify";
+import { need, type Principal } from "./principal";
 
-export type RecordSummary = {
-  id: string;
-  reference: string;
-  type: RecordType;
-  title: string;
-  status: RecordStatus;
-  siteId: string | null;
-  siteName: string | null;
-  authorId: string;
-  authorName: string;
-  dueAt: string | null;
-  version: number;
-  updatedAt: string;
+export type RecordRow = {
+  id: string; reference: string; type: RecordType; title: string; body: string; status: RecordStatus; sensitivity: string; priority: "normal" | "high" | "critical";
+  site_id: string | null; site_name: string | null; author_id: string; author_name: string; assignee_name: string | null;
+  occurred_at: Date; due_at: Date | null; interval_minutes: number | null; version: number; updated_at: Date;
 };
-
-export type RecordDetail = RecordSummary & {
-  body: string;
-  versions: { version: number; title: string; body: string; status: string; reason: string; changedBy: string; createdAt: string }[];
-  audit: { action: string; actor: string | null; createdAt: string; detail: unknown }[];
-};
-
-const summarySql = `
-  select r.id, r.reference, r.type, r.title, r.status, r.site_id, s.name as site_name,
-         r.author_id, p.display_name as author_name, r.due_at, r.version, r.updated_at, r.body
-    from records r
-    join people p on p.id = r.author_id
-    left join sites s on s.id = r.site_id`;
-
-function toSummary(row: Record<string, unknown>): RecordSummary {
-  return {
-    id: row.id as string,
-    reference: row.reference as string,
-    type: row.type as RecordType,
-    title: row.title as string,
-    status: row.status as RecordStatus,
-    siteId: (row.site_id as string | null) ?? null,
-    siteName: (row.site_name as string | null) ?? null,
-    authorId: row.author_id as string,
-    authorName: row.author_name as string,
-    dueAt: row.due_at ? new Date(row.due_at as string).toISOString() : null,
-    version: row.version as number,
-    updatedAt: new Date(row.updated_at as string).toISOString(),
-  };
-}
-
-/** The scope a person may read, as SQL. Returns a clause and its parameters. */
-function scopeClause(p: Principal, startAt: number): { sql: string; params: unknown[] } {
-  const scope = readScope(p);
-  if (scope.kind === "all") return { sql: "true", params: [] };
-  if (scope.kind === "own") return { sql: `r.author_id = $${startAt}`, params: [scope.personId] };
-  if (scope.siteIds.length === 0) return { sql: "false", params: [] };
-  return { sql: `r.site_id = any($${startAt}::uuid[])`, params: [[...scope.siteIds]] };
-}
-
-export async function listRecords(p: Principal, filter: { type?: RecordType; onlyOpen?: boolean } = {}): Promise<RecordSummary[]> {
-  if (!can(p.role, "record.read")) throw new HttpError(403, "You cannot read records");
-  return withTenant(p.organisationId, async (client) => {
-    const scope = scopeClause(p, 1);
-    const params: unknown[] = [...scope.params];
-    let where = `r.organisation_id = current_setting('app.org_id')::uuid and (${scope.sql})`;
-    if (filter.type) {
-      params.push(filter.type);
-      where += ` and r.type = $${params.length}`;
-    }
-    if (filter.onlyOpen) where += ` and r.status in ('pending', 'active', 'overdue')`;
-    const { rows } = await client.query(`${summarySql} where ${where} order by r.updated_at desc limit 200`, params);
-    return rows.map(toSummary);
-  });
-}
-
-export async function getRecord(p: Principal, id: string): Promise<RecordDetail> {
-  if (!can(p.role, "record.read")) throw new HttpError(403, "You cannot read records");
-  return withTenant(p.organisationId, async (client) => {
-    const scope = scopeClause(p, 2);
-    const { rows } = await client.query(`${summarySql} where r.id = $1 and (${scope.sql})`, [id, ...scope.params]);
-    if (rows.length === 0) throw new HttpError(404, "Record not found");
-    const versions = await client.query(
-      `select version, title, body, status, reason, changed_by, created_at from record_versions where record_id = $1 order by version desc`,
-      [id],
-    );
-    const audit = await client.query(
-      `select a.action, a.detail, a.created_at, p.display_name as actor
-         from audit_events a left join people p on p.id = a.actor_id
-        where a.record_id = $1 order by a.id desc limit 50`,
-      [id],
-    );
-    const summary = toSummary(rows[0]);
-    return {
-      ...summary,
-      body: rows[0].body as string,
-      versions: versions.rows.map((v) => ({
-        version: v.version,
-        title: v.title,
-        body: v.body,
-        status: v.status,
-        reason: v.reason,
-        changedBy: v.changed_by,
-        createdAt: new Date(v.created_at).toISOString(),
-      })),
-      audit: audit.rows.map((a) => ({ action: a.action, actor: a.actor, createdAt: new Date(a.created_at).toISOString(), detail: a.detail })),
-    };
-  });
-}
-
-async function audit(client: PoolClient, orgId: string, actorId: string | null, action: string, recordId: string, detail: object) {
-  await client.query(
-    `insert into audit_events (organisation_id, actor_id, action, record_id, detail) values ($1, $2, $3, $4, $5)`,
-    [orgId, actorId, action, recordId, JSON.stringify(detail)],
-  );
-}
-
-export async function createRecord(p: Principal, raw: unknown): Promise<{ id: string; reference: string }> {
-  if (!can(p.role, "record.create")) throw new HttpError(403, "You cannot create records");
-  const parsed = createRecordInput.safeParse(raw);
-  if (!parsed.success) throw new HttpError(400, "Check the form", parsed.error.issues.map((i) => ({ path: i.path, message: i.message })));
-  const input = parsed.data;
-  if (input.siteId && p.role === "officer" && !p.siteIds.includes(input.siteId)) throw new HttpError(403, "You are not assigned to that site");
-
-  const now = new Date();
-  const status: RecordStatus = input.type === "lone_worker_check" ? "active" : "draft";
-  const dueAt = input.type === "lone_worker_check" && input.checkInMinutes ? nextDueAt(now, input.checkInMinutes) : null;
-
-  return withTenant(p.organisationId, async (client) => {
-    const reference = `${referencePrefix[input.type]}-${now.getUTCFullYear()}-${randomInt(0, 1_000_000).toString().padStart(6, "0")}`;
-    const { rows } = await client.query<{ id: string }>(
-      `insert into records (organisation_id, site_id, type, reference, title, body, status, author_id, due_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
-      [p.organisationId, input.siteId, input.type, reference, input.title, input.body, status, p.personId, dueAt],
-    );
-    const id = rows[0].id;
-    await client.query(
-      `insert into record_versions (organisation_id, record_id, version, title, body, status, changed_by, reason)
-       values ($1, $2, 1, $3, $4, $5, $6, 'Created')`,
-      [p.organisationId, id, input.title, input.body, status, p.personId],
-    );
-    await audit(client, p.organisationId, p.personId, "record.created", id, { type: input.type, reference });
-    return { id, reference };
-  });
-}
-
-/** Moves a record through the lifecycle. Each move is a new version, and it is audited. */
-export async function transitionRecord(p: Principal, id: string, raw: unknown): Promise<void> {
-  const parsed = transitionInput.safeParse(raw);
-  if (!parsed.success) throw new HttpError(400, "Choose a valid next state");
-  const to = parsed.data.to as RecordStatus;
-
-  await withTenant(p.organisationId, async (client) => {
-    const scope = scopeClause(p, 2);
-    const { rows } = await client.query(
-      `select id, author_id, status, title, body, version from records r where r.id = $1 and (${scope.sql}) for update`,
-      [id, ...scope.params],
-    );
-    if (rows.length === 0) throw new HttpError(404, "Record not found");
-    const row = rows[0];
-    const from = row.status as RecordStatus;
-    const isAuthor = row.author_id === p.personId;
-    const asAuthor = isAuthor && allowedTransition(from, to, "author");
-    const asReviewer = can(p.role, "record.review") && allowedTransition(from, to, "reviewer");
-    if (!asAuthor && !asReviewer) throw new HttpError(409, `This record cannot move from ${from} to ${to} for you`);
-
-    const nextVersion = row.version + 1;
-    await client.query(`update records set status = $2, version = $3, updated_at = now() where id = $1`, [id, to, nextVersion]);
-    await client.query(
-      `insert into record_versions (organisation_id, record_id, version, title, body, status, changed_by, reason)
-       values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [p.organisationId, id, nextVersion, row.title, row.body, to, p.personId, `Status changed from ${from} to ${to}`],
-    );
-    await audit(client, p.organisationId, p.personId, "record.status", id, { from, to });
-  });
-}
-
-/** Corrections never overwrite history: the old version stays, and the new one carries the reason. */
-export async function amendRecord(p: Principal, id: string, raw: unknown): Promise<void> {
-  if (!can(p.role, "record.amend")) throw new HttpError(403, "You cannot amend records");
-  const parsed = amendRecordInput.safeParse(raw);
-  if (!parsed.success) throw new HttpError(400, "Check the amendment", parsed.error.issues.map((i) => ({ path: i.path, message: i.message })));
-  const input = parsed.data;
-
-  await withTenant(p.organisationId, async (client) => {
-    const scope = scopeClause(p, 2);
-    const { rows } = await client.query(
-      `select id, status, title, body, version from records r where r.id = $1 and (${scope.sql}) for update`,
-      [id, ...scope.params],
-    );
-    if (rows.length === 0) throw new HttpError(404, "Record not found");
-    const before = rows[0];
-    const nextVersion = before.version + 1;
-    await client.query(`update records set title = $2, body = $3, version = $4, updated_at = now() where id = $1`, [id, input.title, input.body, nextVersion]);
-    await client.query(
-      `insert into record_versions (organisation_id, record_id, version, title, body, status, changed_by, reason)
-       values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [p.organisationId, id, nextVersion, input.title, input.body, before.status, p.personId, input.reason],
-    );
-    await audit(client, p.organisationId, p.personId, "record.amended", id, {
-      previous: { title: before.title, body: before.body, version: before.version },
-      final: isFinal(before.status as RecordStatus),
-    });
-  });
-}
 
 /**
- * Overdue lone-worker checks across every organisation. Runs as the job, not as a person.
- * The database function owns the cross-tenant access and writes its own audit events.
+ * What a person may read, as SQL over alias r. Your own records, always. Otherwise a role above officer, on a site you cover (or with no site),
+ * and for medical or intelligence records the personal clearance as well.
  */
-export async function sweepOverdueLoneWorkers(): Promise<number> {
-  const { rowCount } = await getPool().query("select * from sweep_overdue_lone_workers()");
-  return rowCount ?? 0;
+export function visible(p: Principal, first: number): { sql: string; params: unknown[] } {
+  if (p.role === "officer" && !p.can("medical.read") && !p.can("intel.use")) return { sql: `r.author_id = $${first}`, params: [p.id] };
+  const kinds = [...(p.role === "officer" ? [] : ["standard"]), ...(p.can("medical.read") ? ["medical"] : []), ...(p.can("intel.use") ? ["intelligence"] : [])];
+  return {
+    sql: `(r.author_id = $${first} or (r.sensitivity = any($${first + 1}) and ($${first + 2} or r.site_id is null or r.site_id = any($${first + 3}::uuid[]))))`,
+    params: [p.id, kinds, p.role === "administrator", p.siteIds],
+  };
 }
+const select = `select r.*, s.name as site_name, a.display_name as author_name, h.display_name as assignee_name
+  from records r join people a on a.id = r.author_id left join people h on h.id = r.assignee_id left join sites s on s.id = r.site_id`;
+
+export type RecordFilter = { types?: readonly RecordType[]; statuses?: readonly RecordStatus[]; siteId?: string; text?: string; mine?: boolean; limit?: number };
+export async function findRecords(db: PoolClient, p: Principal, f: RecordFilter = {}): Promise<RecordRow[]> {
+  const v = visible(p, 1);
+  const params = [...v.params];
+  let where = v.sql;
+  const add = (sql: (n: string) => string, value: unknown) => { params.push(value); where += ` and ${sql(`$${params.length}`)}`; };
+  if (f.types) add((n) => `r.type = any(${n})`, f.types);
+  if (f.statuses) add((n) => `r.status = any(${n})`, f.statuses); else where += " and r.status <> 'archived'";
+  if (f.siteId) add((n) => `r.site_id = ${n}`, f.siteId);
+  if (f.mine) add((n) => `r.author_id = ${n}`, p.id);
+  if (f.text) add((n) => `(r.title || ' ' || r.reference || ' ' || r.body) ilike ${n}`, `%${f.text.replace(/[\\%_]/g, "\\$&")}%`);
+  return (await db.query<RecordRow>(`${select} where ${where} order by r.updated_at desc limit ${Math.min(f.limit ?? 200, 1000)}`, params)).rows;
+}
+export const listRecords = (p: Principal, f?: RecordFilter) => inTenant(p, ({ db }) => findRecords(db, p, f));
+
+/** One record this person may read, or a refusal that does not reveal whether it exists. */
+export async function loadRecord(db: PoolClient, p: Principal, id: string, lock = false): Promise<RecordRow> {
+  const v = visible(p, 2);
+  const row = (await db.query<RecordRow>(`${select} where r.id = $1 and ${v.sql}${lock ? " for update of r" : ""}`, [id, ...v.params])).rows[0];
+  if (!row) throw notFoundError("That record");
+  return row;
+}
+export const actorOn = (p: Principal, r: Pick<RecordRow, "author_id">) => ({ isAuthor: r.author_id === p.id, canReview: p.can("record.review"), canControl: p.can("live.manage") });
+
+/** A handover is accepted by the next controller (handover.accept), so review steps do not apply until it is locked. */
+const movesOn = (p: Principal, r: RecordRow) => (r.type === "handover" && r.status === "pending" ? [] : movesFor(r.status, actorOn(p, r)));
+
+export const recordDetail = (p: Principal, id: string) => inTenant(p, async (ctx) => {
+  const { db } = ctx;
+  const record = await loadRecord(db, p, id);
+  const versions = (await db.query(`select v.version, v.title, v.body, v.status, v.reason, v.created_at, p.display_name as who from record_versions v left join people p on p.id = v.changed_by where v.record_id = $1 order by v.version desc`, [id])).rows as
+    { version: number; title: string; body: string; status: RecordStatus; reason: string; created_at: Date; who: string | null }[];
+  const evidence = (await db.query(`select e.id, e.filename, e.mime, e.size_bytes, e.sha256, e.status, e.created_at, p.display_name as who from evidence e join people p on p.id = e.uploaded_by where e.record_id = $1 and e.status <> 'uploading' order by e.created_at`, [id])).rows as
+    { id: string; filename: string; mime: string; size_bytes: string; sha256: string; status: string; created_at: Date; who: string }[];
+  // Reading someone else's medical or intelligence record is itself recorded.
+  if (record.sensitivity !== "standard" && record.author_id !== p.id) await ctx.audit("record.read", { type: "record", id }, { sensitivity: record.sensitivity });
+  return { record, versions, evidence, moves: movesOn(p, record), mayEdit: mayEdit(p, record) };
+});
+const mayEdit = (p: Principal, r: RecordRow) => p.can("record.amend") || (r.author_id === p.id && (r.status === "draft" || r.status === "rejected"));
+
+export async function saveVersion(db: PoolClient, org: string, actor: string | null, id: string, reason: string): Promise<void> {
+  await db.query(`insert into record_versions (organisation_id, record_id, version, title, body, status, changed_by, reason)
+    select organisation_id, id, version, title, body, status, $3, $4 from records where id = $1 and organisation_id = $2`, [id, org, actor, reason]);
+}
+
+function checkSite(p: Principal, siteId: string | null) {
+  if (siteId && !p.siteIds.includes(siteId)) throw refuse("You are not assigned to that site");
+}
+
+const create = action(createRecordInput, async ({ p, db, audit }, input) => {
+  need(p, "record.create");
+  const def = typeDef(input.type);
+  if ((input.type === "handover" || input.type === "control_note") && !p.can("live.read")) throw refuse();
+  checkSite(p, input.siteId);
+  const existing = (await db.query("select reference, author_id from records where id = $1", [input.id])).rows[0];
+  if (existing) {
+    if (existing.author_id !== p.id) throw new HttpError(409, "That already exists.");
+    return { id: input.id, reference: existing.reference, repeated: true };
+  }
+  const now = new Date();
+  const occurred = acceptedTime(input.occurredAt, now);
+  const reference = await newReference(db, "records", def.prefix);
+  const status: RecordStatus = input.draft && def.initial === "pending" ? "draft" : def.initial;
+  const interval = input.type === "lone_worker_check" ? input.checkInMinutes! : null;
+  const priority = input.type === "assistance_request" ? "critical" : input.priority;
+  await db.query(
+    `insert into records (id, organisation_id, site_id, type, reference, title, body, status, sensitivity, priority, author_id, occurred_at, interval_minutes, due_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+    [input.id, p.organisationId, input.siteId, input.type, reference, input.title, input.body, status, def.sensitivity ?? "standard", priority, p.id, occurred, interval, interval ? nextDueAt(occurred, interval) : null]);
+  await saveVersion(db, p.organisationId, p.id, input.id, "Created");
+  await audit("record.created", { type: "record", id: input.id }, { reference, type: input.type, occurredAt: occurred, sentLate: now.getTime() - occurred.getTime() > 60_000 });
+  const href = `/office/records/${input.id}`;
+  if (input.type === "assistance_request") await notify(db, p.organisationId, await peopleCovering(db, input.siteId, ["controller", "supervisor", "administrator"]), { title: "An officer needs assistance", href: "/control", urgent: true });
+  else if (input.priority === "critical") await notify(db, p.organisationId, (await peopleCovering(db, input.siteId, ["controller", "supervisor"])).filter((id) => id !== p.id), { title: `Critical ${def.label.toLowerCase()} reported`, href, urgent: true });
+  return { id: input.id, reference };
+});
+
+/** The lone worker says they are safe: the clock starts again from the time they said it. Repeats and late arrivals never move it backwards. */
+const checkIn = action(z.object({ id: z.uuid(), at: z.iso.datetime().optional() }), async ({ p, db, audit }, { id, at }) => {
+  const r = await loadRecord(db, p, id, true);
+  if (r.type !== "lone_worker_check") throw new HttpError(400, "That is not a lone-worker check");
+  if (r.author_id !== p.id && !p.can("live.manage")) throw refuse();
+  if (r.status !== "active" && r.status !== "overdue") throw new HttpError(409, "That check has already been closed");
+  const now = new Date();
+  const said = acceptedTime(at, now);
+  const due = nextDueAt(said, r.interval_minutes ?? 60);
+  if (r.due_at && due <= r.due_at) return { dueAt: r.due_at };
+  const overdue = due <= now;
+  await db.query("update records set status = $2, due_at = $3, escalated_at = case when $2 = 'active' then null else escalated_at end, version = version + 1, updated_at = now() where id = $1", [id, overdue ? "overdue" : "active", due]);
+  await saveVersion(db, p.organisationId, p.id, id, r.author_id === p.id ? "Checked in" : "Checked in by the control room");
+  await audit("lone_worker.checked_in", { type: "record", id }, { at: said, wasOverdue: r.status === "overdue" });
+  return { dueAt: due };
+});
+
+const move = action(z.object({ id: z.uuid(), to: z.enum(recordStatuses), note: z.string().trim().max(500).default("") }), async ({ p, db, audit }, { id, to, note }) => {
+  const r = await loadRecord(db, p, id, true);
+  const allowed = movesOn(p, r).some((m) => m.to === to);
+  if (!allowed) throw new HttpError(409, r.author_id === p.id && r.status === "pending" ? "Someone else has to review your own record" : "That record cannot move to that state from here");
+  if (to === "rejected" && note.length < 5) throw new HttpError(400, "Say what needs changing", { issues: [{ path: "note", message: "Say what needs changing" }] });
+  await db.query("update records set status = $2, version = version + 1, updated_at = now() where id = $1", [id, to]);
+  await saveVersion(db, p.organisationId, p.id, id, note || `${r.status} to ${to}`);
+  await audit("record.moved", { type: "record", id }, { from: r.status, to, note });
+  if (r.author_id !== p.id && (to === "approved" || to === "rejected")) await notify(db, p.organisationId, [r.author_id], { title: to === "approved" ? `${r.reference} was approved` : `${r.reference} was sent back to you`, body: note, href: `/records/${id}` });
+});
+
+const amend = action(amendRecordInput, async ({ p, db, audit }, input) => {
+  const r = await loadRecord(db, p, input.id, true);
+  if (!mayEdit(p, r)) throw refuse("You cannot amend this record");
+  if (r.title === input.title && r.body === input.body) throw new HttpError(400, "Nothing has changed");
+  await db.query("update records set title = $2, body = $3, version = version + 1, updated_at = now() where id = $1", [input.id, input.title, input.body]);
+  await saveVersion(db, p.organisationId, p.id, input.id, input.reason);
+  await audit("record.amended", { type: "record", id: input.id }, { fromVersion: r.version, reason: input.reason });
+});
+
+/** A controller takes ownership of something live, so two people do not both assume the other has it. */
+const take = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id }) => {
+  need(p, "live.manage");
+  await loadRecord(db, p, id, true);
+  await db.query("update records set assignee_id = $2, updated_at = now() where id = $1", [id, p.id]);
+  await audit("record.taken", { type: "record", id });
+});
+
+/** The next controller confirms they have read the handover. That is acknowledgement, not review, so it is its own step. */
+const acceptHandover = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id }) => {
+  need(p, "live.manage");
+  const r = await loadRecord(db, p, id, true);
+  if (r.type !== "handover" || r.status !== "pending") throw new HttpError(409, "That handover has already been accepted");
+  if (r.author_id === p.id) throw refuse("The next controller has to accept your handover");
+  await db.query("update records set status = 'locked', assignee_id = $2, version = version + 1, updated_at = now() where id = $1", [id, p.id]);
+  await saveVersion(db, p.organisationId, p.id, id, "Handover accepted");
+  await audit("handover.accepted", { type: "record", id });
+});
+export const recordActions = { "handover.accept": acceptHandover, "record.create": create, "record.checkIn": checkIn, "record.move": move, "record.amend": amend, "record.take": take };
+export const isRecordType = (t: string | undefined): t is RecordType => !!t && (recordTypes as readonly string[]).includes(t);
+
+/**
+ * Marks late lone-worker checks and tells people, for one organisation. Ten minutes later, if nobody has dealt with it, everyone responsible
+ * for the site is told again, administrators included.
+ */
+export async function sweepLoneWorkers(db: PoolClient, org: string): Promise<{ overdue: number; escalated: number }> {
+  const late = (await db.query("update records set status = 'overdue', version = version + 1, updated_at = now() where type = 'lone_worker_check' and status = 'active' and due_at < now() returning id, site_id")).rows;
+  for (const r of late) {
+    await saveVersion(db, org, null, r.id, "Check-in missed");
+    await writeAudit(db, org, null, "lone_worker.overdue", { type: "record", id: r.id });
+    await notify(db, org, await peopleCovering(db, r.site_id, ["controller", "supervisor"]), { title: "A lone-worker check-in is overdue", href: "/control", urgent: true });
+  }
+  const waiting = (await db.query("update records set escalated_at = now(), updated_at = now() where status = 'overdue' and escalated_at is null and due_at < now() - interval '10 minutes' returning id, site_id")).rows;
+  for (const r of waiting) {
+    await writeAudit(db, org, null, "lone_worker.escalated", { type: "record", id: r.id });
+    await notify(db, org, await peopleCovering(db, r.site_id, ["controller", "supervisor", "administrator"]), { title: "Escalation: a lone worker has not checked in for over 10 minutes", href: "/control", urgent: true });
+  }
+  return { overdue: late.length, escalated: waiting.length };
+}
+export type { Ctx };

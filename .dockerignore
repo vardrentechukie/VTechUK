@@ -2,6 +2,7 @@ node_modules
 .next
 .git
 .env*
-!.env.example
+.local-files
 infra
+docs
 *.log

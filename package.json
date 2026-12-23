@@ -1,6 +1,6 @@
 {
   "name": "vtechuk",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "engines": {
     "node": ">=22.6"
@@ -8,27 +8,42 @@
   "scripts": {
     "dev": "next dev -p 3000",
     "build": "next build",
-    "start": "next start -H 0.0.0.0 -p ${PORT:-8080}",
+    "start": "node .next/standalone/server.js",
     "typecheck": "tsc --noEmit",
-    "test": "node --test --experimental-strip-types tests/*.test.mjs tests/db/*.test.mjs",
-    "test:db": "node --test --experimental-strip-types tests/db/*.test.mjs",
-    "db:seed:dev": "psql \"$DATABASE_URL\" -f scripts/dev-seed.sql"
+    "test": "node --test --experimental-strip-types tests/*.test.mjs",
+    "test:db": "node --experimental-transform-types --no-warnings --test tests/db/*.test.mjs",
+    "test:e2e": "node tests/e2e/run.mjs",
+    "db:migrate": "node scripts/migrate.mjs",
+    "db:seed:dev": "node scripts/seed-dev.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@fontsource-variable/inter": "^5.3.2",
+    "@fontsource/poppins": "^5.3.1",
+    "@google-cloud/storage": "^9.1.0",
+    "@google/genai": "^3.12.0",
+    "@noble/hashes": "^2.5.1",
     "firebase": "^12.0.0",
     "firebase-admin": "^14.7.0",
+    "idb": "^8.0.4",
     "next": "16.5.0",
+    "pdf-lib": "^1.17.1",
     "pg": "^8.16.0",
+    "qrcode": "^1.5.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "server-only": "^0.0.1",
+    "web-push": "^4.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/pg": "^8.15.0",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/web-push": "^3.6.4",
+    "playwright-core": "^1.66.1",
     "typescript": "^5.6.0"
   }
 }

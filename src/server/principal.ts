@@ -1,83 +1,83 @@
 import "server-only";
-import { roles, type Role } from "@/domain/access";
-import { withTenant } from "./db";
-import { identityAuth } from "./firebase-admin";
+import { cache } from "react";
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { capabilitiesFor, type Capability, type ModuleId, type Role } from "@/domain/access";
+import { appPool, platformPool, withTenant } from "./db";
+import { HttpError, refuse } from "./errors";
+import { readSession } from "./identity";
 
 export const sessionCookie = "vardren_session";
-const sessionHours = 8;
 
 export type Principal = {
-  personId: string;
-  organisationId: string;
-  subject: string;
-  displayName: string;
-  role: Role;
-  siteIds: string[];
+  id: string; organisationId: string; tenantId: string | null; organisationName: string; organisationSlug: string; settings: Record<string, unknown>;
+  name: string; email: string; role: Role; can: (c: Capability) => boolean; has: (m: ModuleId) => boolean;
+  siteIds: string[]; sites: { id: string; name: string }[]; authTime: number;
 };
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /**
- * Turns the session cookie into a principal.
- * Identity Platform: the cookie is a Firebase session cookie, verified server-side. Organisation, role and sites come from
- * custom claims that only an administrator can set (Admin SDK), so the browser cannot choose them.
- * Development only (AUTH_MODE=dev, refused in production): "dev:<orgId>:<subject>:<role>:<siteId,siteId>".
+ * Cookie to person. Identity Platform proves who signed in and to which tenant. Everything else (organisation, role, sites, whether they
+ * still work here) is read from the database on every request, so removing someone takes effect at once.
  */
-export async function principalFromSession(value: string | undefined): Promise<Principal | null> {
-  if (!value) return null;
-  if (value.startsWith("dev:")) return devPrincipal(value);
-  if (process.env.AUTH_MODE === "dev") return null;
-
-  let claims;
-  try {
-    claims = await identityAuth().verifySessionCookie(value, true);
-  } catch {
-    return null;
-  }
-  const orgId = typeof claims.org_id === "string" ? claims.org_id : "";
-  const role = typeof claims.role === "string" && (roles as readonly string[]).includes(claims.role) ? (claims.role as Role) : null;
-  const siteIds = Array.isArray(claims.sites) ? claims.sites.filter((s): s is string => typeof s === "string" && uuid.test(s)) : [];
-  if (!uuid.test(orgId) || !role) return null;
-
-  const displayName = typeof claims.name === "string" && claims.name.trim() ? claims.name.trim().slice(0, 120) : claims.email ?? "Signed-in user";
-  const personId = await upsertPerson(orgId, claims.uid, displayName, role, siteIds);
-  return { personId, organisationId: orgId, subject: claims.uid, displayName, role, siteIds };
-}
-
-/** Keeps the person row in step with the claims at each sign-in. The row is the actor on every audit event. */
-async function upsertPerson(orgId: string, subject: string, displayName: string, role: Role, siteIds: string[]): Promise<string> {
-  return withTenant(orgId, async (client) => {
-    const { rows } = await client.query<{ id: string }>(
-      `insert into people (organisation_id, identity_subject, display_name, role, site_ids)
-       values ($1, $2, $3, $4, $5::uuid[])
-       on conflict (organisation_id, identity_subject)
-       do update set display_name = excluded.display_name, role = excluded.role, site_ids = excluded.site_ids
-       returning id`,
-      [orgId, subject, displayName, role, siteIds],
-    );
-    return rows[0].id;
+export async function principalFromCookie(cookie: string | undefined, checkSecondFactor = true): Promise<Principal | null> {
+  const claims = cookie ? await readSession(cookie) : null;
+  if (!claims?.tenantId) return null;
+  const dev = claims.tenantId.startsWith("dev:");
+  const { rows } = await appPool().query<{ id: string; status: string }>(
+    dev ? "select id, status from organisation_for_slug($1)" : "select id, status from organisation_for_tenant($1)",
+    [dev ? claims.tenantId.slice(4) : claims.tenantId],
+  );
+  const org = rows[0];
+  if (!org || org.status !== "active") return null;
+  return withTenant(org.id, async (db) => {
+    const person = (await db.query(
+      `select p.*, o.legal_name, o.slug, o.modules, o.settings from people p join organisations o on o.id = p.organisation_id
+        where p.active and ${dev ? "p.email = $1" : "p.identity_subject = $1"}`, [dev ? claims.email : claims.subject])).rows[0];
+    if (!person) return null;
+    const caps = capabilitiesFor(person.role, person.capabilities);
+    if (checkSecondFactor && process.env.REQUIRE_MFA === "1" && !claims.secondFactor && person.role !== "officer") return null;
+    const wide = person.role === "administrator";
+    const sites = (await db.query("select id, name from sites where active and ($1 or id = any($2::uuid[])) order by name", [wide, person.site_ids])).rows;
+    return {
+      id: person.id, organisationId: org.id, tenantId: dev ? null : claims.tenantId, organisationName: person.legal_name, organisationSlug: person.slug, settings: person.settings,
+      name: person.display_name, email: person.email, role: person.role, siteIds: sites.map((s: { id: string }) => s.id), sites, authTime: claims.authTime,
+      can: (c) => caps.has(c), has: (m) => person.modules.includes(m),
+    };
   });
 }
 
-async function devPrincipal(value: string): Promise<Principal | null> {
-  if (process.env.AUTH_MODE !== "dev" || process.env.NODE_ENV === "production") return null;
-  const [, orgId, subject, role, sites = ""] = value.split(":");
-  if (!uuid.test(orgId ?? "") || !(roles as readonly string[]).includes(role)) return null;
-  const siteIds = sites.split(",").filter((s) => uuid.test(s));
-  const displayName = `Dev ${subject}`;
-  // The person row is created on first use, in the local development database only.
-  const personId = await upsertPerson(orgId, subject, displayName, role as Role, siteIds);
-  return { personId, organisationId: orgId, subject, displayName, role: role as Role, siteIds };
+/** For pages: the signed-in person, or the sign-in page. One lookup per request. */
+export const signedIn = cache(async (): Promise<Principal> => {
+  const p = await principalFromCookie((await cookies()).get(sessionCookie)?.value);
+  if (!p) redirect("/login");
+  return p;
+});
+/** For API routes: the signed-in person, or 401. */
+export async function requirePrincipal(): Promise<Principal> {
+  const p = await principalFromCookie((await cookies()).get(sessionCookie)?.value);
+  if (!p) throw new HttpError(401, "Your session has ended. Sign in again.", { code: "signed-out" });
+  return p;
 }
-
-export function sessionExpiryMs(): number {
-  return sessionHours * 60 * 60 * 1000;
+export function need(p: Principal, capability: Capability, module?: ModuleId): void {
+  if (!p.can(capability) || (module && !p.has(module))) throw refuse();
 }
-
-/** Creates a Firebase session cookie from a freshly verified ID token. Used by POST /api/session only. */
-export async function createSession(idToken: string): Promise<string> {
-  const auth = identityAuth();
-  await auth.verifyIdToken(idToken, true);
-  return auth.createSessionCookie(idToken, { expiresIn: sessionExpiryMs() });
+/** High-impact actions need a sign-in from the last 15 minutes. */
+export function needRecentSignIn(p: { authTime: number }): void {
+  if (Date.now() / 1000 - p.authTime > 900) throw new HttpError(403, "For this action, sign in again first.", { code: "reauth" });
 }
+export const homeFor = (role: Role) => (role === "officer" ? "/field" : role === "controller" ? "/control" : "/office");
 
+export type PlatformAdmin = { email: string; authTime: number };
+export async function platformAdminFromCookie(cookie: string | undefined): Promise<PlatformAdmin | null> {
+  if (process.env.SURFACE !== "platform" && process.env.SURFACE !== "all") return null;
+  const claims = cookie ? await readSession(cookie) : null;
+  if (!claims || claims.tenantId || !claims.email || !claims.emailVerified) return null;
+  if (process.env.REQUIRE_MFA === "1" && !claims.secondFactor) return null;
+  const { rows } = await platformPool().query("select email from platform_admins where active and email = $1 and ($2 = '' or identity_subject = $2)", [claims.email, claims.subject]);
+  return rows[0] ? { email: rows[0].email, authTime: claims.authTime } : null;
+}
+export const platformSignedIn = cache(async (): Promise<PlatformAdmin> => {
+  const admin = await platformAdminFromCookie((await cookies()).get(sessionCookie)?.value);
+  if (!admin) redirect("/login?platform=1");
+  return admin;
+});

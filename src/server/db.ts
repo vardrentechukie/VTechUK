@@ -1,34 +1,25 @@
 import "server-only";
 import { Pool, type PoolClient } from "pg";
 
-let pool: Pool | undefined;
+const shared = globalThis as typeof globalThis & { vardrenPools?: Record<string, Pool> };
+const pools = (shared.vardrenPools ??= {});
 
-/**
- * One pool per instance. DATABASE_URL may point at a Cloud SQL unix socket:
- * postgres://vardren_app@/vardren?host=/cloudsql/PROJECT:REGION:INSTANCE
- * The password, if any, comes from Secret Manager, never from the repository.
- */
-export function getPool(): Pool {
-  if (!pool) {
-    const connectionString = process.env.DATABASE_URL;
-    if (!connectionString) throw new Error("DATABASE_URL is not set");
-    const ca = process.env.DATABASE_CA_CERT?.replace(/\\n/g, "\n");
-    pool = new Pool({
-      connectionString,
-      max: Number(process.env.DATABASE_POOL_MAX ?? 5),
-      ssl: ca ? { ca, rejectUnauthorized: true } : undefined,
-    });
+function pool(variable: "DATABASE_URL" | "PLATFORM_DATABASE_URL"): Pool {
+  if (!pools[variable]) {
+    const connectionString = process.env[variable];
+    if (!connectionString) throw new Error(`${variable} is not set`);
+    pools[variable] = new Pool({ connectionString, max: Number(process.env.DATABASE_POOL_MAX ?? 5) });
+    pools[variable].on("error", (error) => console.error("idle database connection failed", error.message));
   }
-  return pool;
+  return pools[variable];
 }
+export const appPool = () => pool("DATABASE_URL");
+/** The platform console's own role. It has no grant on operational tables. */
+export const platformPool = () => pool("PLATFORM_DATABASE_URL");
 
-/**
- * Runs `work` in a transaction in which row level security sees only `organisationId`.
- * Every tenant query goes through here. The organisation comes from the verified principal, never from the request body.
- */
-export async function withTenant<T>(organisationId: string, work: (client: PoolClient) => Promise<T>): Promise<T> {
-  if (!/^[0-9a-f-]{36}$/i.test(organisationId)) throw new Error("Invalid organisation id");
-  const client = await getPool().connect();
+/** Runs work in one transaction in which row level security shows only this organisation. */
+export async function withTenant<T>(organisationId: string, work: (db: PoolClient) => Promise<T>): Promise<T> {
+  const client = await appPool().connect();
   try {
     await client.query("begin");
     await client.query("select set_config('app.org_id', $1, true)", [organisationId]);

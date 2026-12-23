@@ -1,40 +1,53 @@
 import { z } from "zod";
+import type { RecordStatus } from "./lifecycle.ts";
 
-/** The record types the field and office shells can create. */
-export const recordTypes = ["incident", "notebook_entry", "lone_worker_check", "patrol_checkpoint", "form_submission"] as const;
-export type RecordType = (typeof recordTypes)[number];
+type TypeDef = { label: string; plural: string; prefix: string; initial: RecordStatus; sensitivity?: "medical" | "intelligence"; tint: string; field?: string; hint: string };
 
-export const referencePrefix: Record<RecordType, string> = {
-  incident: "INC",
-  notebook_entry: "NB",
-  lone_worker_check: "LW",
-  patrol_checkpoint: "PT",
-  form_submission: "FRM",
-};
+/** Entries written as contemporaneous notes (notebook, occurrence book, control log) lock as soon as they are saved. */
+export const recordTypeDefs = {
+  incident: { label: "Incident", plural: "Incidents", prefix: "INC", initial: "pending", tint: "peach", field: "Report an incident", hint: "What happened, where, who was involved, and what you did." },
+  occurrence: { label: "Occurrence", plural: "Occurrence book", prefix: "OCC", initial: "locked", tint: "ice", field: "Occurrence book entry", hint: "Anything worth recording on this shift." },
+  notebook_entry: { label: "Notebook entry", plural: "Notebooks", prefix: "NB", initial: "locked", tint: "lavender", field: "Notebook entry", hint: "Your own notes, written at the time. They lock when saved." },
+  statement: { label: "Statement", plural: "Statements", prefix: "STM", initial: "pending", tint: "lilac", field: "Write a statement", hint: "In your own words: only what you saw, heard and did." },
+  medical: { label: "Medical report", plural: "Medical reports", prefix: "MED", initial: "pending", sensitivity: "medical", tint: "mint", field: "Medical report", hint: "Only people cleared for medical records can read this." },
+  intelligence: { label: "Intelligence report", plural: "Intelligence reports", prefix: "INT", initial: "pending", sensitivity: "intelligence", tint: "grey", field: "Intelligence report", hint: "Only people cleared for intelligence can read this." },
+  form_submission: { label: "Site check", plural: "Site checks", prefix: "FRM", initial: "pending", tint: "ice", field: "Site check form", hint: "Doors, alarms, lighting, fire exits, and anything needing repair." },
+  lone_worker_check: { label: "Lone-worker check", plural: "Lone-worker checks", prefix: "LW", initial: "active", tint: "mint", hint: "" },
+  assistance_request: { label: "Assistance request", plural: "Assistance requests", prefix: "AST", initial: "active", tint: "peach", hint: "" },
+  handover: { label: "Shift handover", plural: "Handovers", prefix: "HND", initial: "pending", tint: "grey", hint: "Open incidents, people still out, and what the next controller must do." },
+  control_note: { label: "Control log entry", plural: "Control log", prefix: "CTL", initial: "locked", tint: "grey", hint: "" },
+} as const satisfies Record<string, TypeDef>;
+
+export type RecordType = keyof typeof recordTypeDefs;
+export const recordTypes = Object.keys(recordTypeDefs) as [RecordType, ...RecordType[]];
+export const typeDef = (type: string): TypeDef => recordTypeDefs[type as RecordType] ?? recordTypeDefs.incident;
 
 export const createRecordInput = z
   .object({
+    /** Made on the device, so sending the same entry twice after losing signal stores it once. */
+    id: z.uuid(),
     type: z.enum(recordTypes),
-    siteId: z.uuid().nullable(),
+    siteId: z.uuid().nullable().default(null),
     title: z.string().trim().min(3, "Give a short title").max(160),
-    body: z.string().max(10_000).default(""),
-    /** Required for lone-worker checks: the interval in minutes until the next check-in. */
-    checkInMinutes: z.number().int().min(5).max(720).optional(),
+    body: z.string().trim().max(20_000).default(""),
+    priority: z.enum(["normal", "high", "critical"]).default("normal"),
+    occurredAt: z.iso.datetime().optional(),
+    checkInMinutes: z.coerce.number().int().min(5).max(720).optional(),
+    draft: z.boolean().default(false),
   })
   .superRefine((value, ctx) => {
-    if (value.type === "lone_worker_check" && value.checkInMinutes === undefined) {
-      ctx.addIssue({ code: "custom", path: ["checkInMinutes"], message: "Choose the check-in interval" });
-    }
+    if (value.type === "lone_worker_check" && value.checkInMinutes === undefined) ctx.addIssue({ code: "custom", path: ["checkInMinutes"], message: "Choose the check-in interval" });
   });
-export type CreateRecordInput = z.infer<typeof createRecordInput>;
 
 export const amendRecordInput = z.object({
+  id: z.uuid(),
   title: z.string().trim().min(3).max(160),
-  body: z.string().max(10_000),
+  body: z.string().trim().max(20_000),
   reason: z.string().trim().min(5, "Say why the record is being changed").max(500),
 });
-export type AmendRecordInput = z.infer<typeof amendRecordInput>;
 
-export const transitionInput = z.object({
-  to: z.enum(["pending", "approved", "rejected", "resolved", "locked", "archived", "draft"]),
-});
+/** When something happened, as told by the device. Never in the future, and never more than three days back. */
+export function acceptedTime(deviceTime: string | undefined, now: Date): Date {
+  const t = deviceTime ? new Date(deviceTime).getTime() : now.getTime();
+  return new Date(Math.min(Math.max(t, now.getTime() - 3 * 86_400_000), now.getTime()));
+}

@@ -3,7 +3,8 @@ node_modules/
 .env.*
 !.env.example
 .next/
-dist/
+.local-files/
 out/
 *.log
 *.tsbuildinfo
+AGENTS.md

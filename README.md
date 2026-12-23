@@ -1,71 +1,55 @@
-# VTechUK: Vardren on Google Cloud
+# Vardren on Google Cloud
 
-Vardren is a workforce and operations platform for security companies. This repository is the rebuild for Google Cloud. It runs as one Next.js application on Cloud Run, with Cloud SQL for PostgreSQL, Identity Platform for sign-in, Cloud Storage for evidence and Cloud Scheduler for background work.
+A workforce and operations platform for UK security companies: a phone app for officers, an office workspace, a live control room, and a separate console for running the platform. One Next.js application, two Cloud Run services, Cloud SQL for PostgreSQL, Identity Platform, Cloud Storage and Cloud Scheduler, all in London.
 
-Design: [docs/design/system-design.md](docs/design/system-design.md). Palette and tokens: [src/config/brand.ts](src/config/brand.ts), [src/styles/tokens.css](src/styles/tokens.css).
+Design and decisions: [docs/design/system-design.md](docs/design/system-design.md). Going live: [infra/README.md](infra/README.md).
 
-## What is built
+## What it does
 
-| Area | State |
+| Area | What is there |
 | --- | --- |
-| Records: create, submit, approve, reject, resolve, lock, archive | Built and tested end to end |
-| Amendments: every correction is a new version with a reason, previous values kept | Built and tested |
-| Audit trail: append-only, enforced by a trigger and by grants | Built and tested against Postgres |
-| Tenant isolation: row level security keyed on the organisation per transaction | Built and tested against Postgres |
-| Lone-worker check-ins: due time, overdue sweep across organisations, audited | Built and tested |
-| Field shell: home, report tiles, incident, notebook, check-in, form | Built (online only) |
-| Office shell: grouped rail, Today, records table, record page with history and audit | Built |
-| Control room: live board ordered by urgency, time in plain words | Built (refreshes on reload) |
-| Sign-in: Identity Platform session cookie, httpOnly, SameSite Strict, eight hours | Built; development sign-in available |
-| Security headers, same-origin checks on writes, constant-time job secret | Built |
-| Domain rules from the previous repository: pay calculation, attendance, workflows, documents | Copied in `src/domain`, unit tested where listed |
+| Field app | Shifts, lone-worker clock, assistance button, incidents and other reports with photos, patrol checkpoints with codes, tasks, briefings, messages, leave and expenses, documents to sign, pay statements. Works without signal and sends when it returns. |
+| Control room | Missed check-ins, requests for help and critical incidents first; countdowns; ownership; control log; handover. Updates by itself. |
+| Records | Eleven types, second-person review, locking, amendments with reasons, full history, restricted medical and intelligence records. |
+| People and compliance | Rota with licence, leave, overlap and rest checks; hours approval; registers for licences, training, right to work, leave, onboarding, equipment, keys, property, clients, contracts and more; daily expiry checks. |
+| Evidence and documents | Fingerprinted on the device, checked on arrival, custody history, integrity checks. Document versions, approval and signatures. External links need a second person and expire. |
+| Payroll | Gross pay from approved hours, two-person approval, export for the payroll provider. It does not calculate tax. |
+| Reports | By site and period, frozen client reports, spreadsheet exports. |
+| Theo | Answers questions by looking things up as the person asking. It cannot change anything. Off until configured. |
+| Platform console | Organisations, plans and modules, suspension, background work, coded support access that never shows content. |
 
-## Not built yet
+## Run it on your computer
 
-These are designed in the system design document and are not in this build:
-
-- Offline outbox for the field app. Field forms need a connection today.
-- Evidence upload and hashing. The bucket is provisioned by the setup script; no upload route exists yet.
-- Realtime board and chat (Firestore projections). The board reloads.
-- Theo, the assistant. The design recommends Vertex AI in `europe-west2`.
-- Push notifications and transactional email.
-- Compliance, documents and signatures, reports and payroll screens.
-- The platform administration console.
-
-## Run locally
+Needs Node 24 and PostgreSQL 16.
 
 ```bash
-npm ci
-cp .env.example .env.local            # fill in local values
-# A local Postgres, then apply the schema as the owner role:
-psql "$OWNER_DATABASE_URL" -f sql/0001_init.sql
-psql "$OWNER_DATABASE_URL" -f scripts/dev-seed.sql
+npm ci && cp .env.example .env.local
+createdb vtechuk
+export OWNER_DATABASE_URL=postgres://localhost:5432/vtechuk
+APP_DB_PASSWORD=app PLATFORM_DB_PASSWORD=platform npm run db:migrate
+npm run db:seed:dev
 npm run dev
 ```
 
-Development sign-in: with `AUTH_MODE=dev`, the login page takes a principal such as `dev:<orgId>:<subject>:<role>:<siteId>`. This is refused when `NODE_ENV=production`.
+Open http://localhost:3000. Organisation `harbour`, and one of: `marcus@harbour.example` (officer), `priya@harbour.example` (supervisor), `dean@harbour.example` (controller), `ruth@harbour.example` (administrator). The platform console is at `/login?platform=1` with `ops@vardren.example`. Every name is invented. This sign-in checks no password and does not exist in production builds.
 
-## Tests
+## Checks
 
-```bash
-npm run typecheck
-npm test                                  # unit tests: rules, palette contrast, pay calculation
-TEST_DATABASE_URL=postgres://owner@127.0.0.1:5432/disposable npm run test:db
-```
+| Command | What it proves |
+| --- | --- |
+| `npm test` | The rules: permissions, lifecycle, pay arithmetic, clock changes, palette contrast |
+| `npm run test:e2e` | Each role against a running server with fresh data, including what must be refused |
+| `npm run test:db` | Isolation in the database itself; Theo and email with stand-in providers |
+| `node tests/e2e/browser.mjs` | The field app in Chrome with the connection cut |
 
-The database tests apply the real migration. Point `TEST_DATABASE_URL` only at a disposable database, never at a hosted project.
+## Where things are
 
-## Deploy
-
-See [infra/README.md](infra/README.md). In short: run `infra/setup-gcp.sh` once per project, apply `sql/` with `infra/migrate.sh`, create the Cloud Build trigger for `cloudbuild.yaml`, then run `infra/schedule-sweep.sh`.
-
-Before production, work through the checks in `infra/README.md`, including the `BYPASSRLS` owner for the overdue sweep on Cloud SQL.
+`src/domain` rules with no input or output. `src/server` everything that touches data, one file per area; each change is an *action* in `registry.ts` whose first lines check permission. `src/app` pages. `sql` migrations: add a new file, never edit an applied one. A new register is one entry in `src/domain/register-kinds.ts`.
 
 ## Rules
 
-- Tenant isolation is mandatory. The organisation and role come from verified claims, never from the browser.
-- Colour comes only from `brand.ts` and `tokens.css`. Yellow is never text on white. Grey is never text.
-- Locked information is never overwritten. Corrections are versions.
-- No service account key files. Use Application Default Credentials and Workload Identity Federation.
-- No tests against hosted projects.
-- User-facing text is British English.
+- Who someone is comes from Identity Platform. What they may do comes from the database, on every request. Never from the browser.
+- Every tenant query runs inside `withTenant`. Row level security is the second lock, not the only one.
+- Nobody reviews, approves or shares their own work.
+- Colour comes from `tokens.css`. Yellow always carries black text. Grey is never text.
+- No service account keys. British English.

@@ -1,0 +1,6 @@
+import { dateText, hoursText, whenText } from "@/domain/time";
+import type { SiteReport } from "@/server/reports";
+import { Panel, State } from "./ui";
+export const SiteReportView = ({ r }: { r: SiteReport }) => <><Panel title={`${r.site}, ${dateText(r.from)} to ${dateText(r.to)}`}><div className="figures">{([["Hours worked", hoursText(r.hoursMinutes)], ["Shifts", r.shifts], ["Shifts not started", r.missedShifts], ["Checkpoint visits", r.patrolVisits], ["Lone-worker check-ins", r.checksMade], ["Check-ins missed", r.checksMissed]] as const).map(([l, v]) => <div key={l}><strong>{v}</strong><span className="muted">{l}</span></div>)}</div></Panel>
+  <Panel title="Recorded activity" flush>{r.incidents.length ? <ul className="list">{r.incidents.map((i) => <li key={i.type}><span>{i.type}</span><strong>{i.count}</strong></li>)}</ul> : <p className="muted" style={{ padding: "0 20px 18px" }}>Nothing was recorded.</p>}</Panel>
+  {r.list.length > 0 && <Panel title="Reviewed incidents" flush><ul className="list">{r.list.map((i) => <li key={i.reference}><span>{i.title}<span className="small muted" style={{ display: "block" }}><span className="mono">{i.reference}</span>, {whenText(i.when)}</span></span><State is={i.status} /></li>)}</ul></Panel>}</>;

@@ -1,0 +1,53 @@
+// The field app in a real browser, with the connection cut. Needs a running server with freshly seeded data, Chrome, BASE and OWNER_DATABASE_URL.
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+import pg from "pg";
+const base = process.env.BASE ?? "http://localhost:3000";
+const db = new pg.Client({ connectionString: process.env.OWNER_DATABASE_URL }); await db.connect();
+await db.query("select set_config('app.org_id', (select id::text from organisations where slug = 'harbour'), false)");
+const n = async (sql, p = []) => (await db.query(sql, p)).rows[0];
+const browser = await chromium.launch({ executablePath: process.env.CHROME ?? "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+const errors = []; let failed = 0;
+const step = async (name, work) => { try { await work(); console.log("ok   ", name); } catch (e) { failed += 1; console.log("FAIL ", name, "\n      ", e.message.slice(0, 700)); } };
+const signIn = async (email, viewport) => { const c = await browser.newContext({ viewport, baseURL: base, permissions: ["geolocation"], geolocation: { latitude: 51.5, longitude: -0.1 } }); const p = await c.newPage(); p.on("pageerror", (e) => errors.push(`${p.url()} ${e.message.slice(0, 200)}`));
+  await p.goto("/login"); await p.fill("#org", "harbour"); await p.fill("#email", email); if (await p.locator("#password").count()) await p.fill("#password", process.env.PASSWORD); await p.click("button:has-text('Sign in')"); await p.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 20000 }); return { c, p }; };
+const phone = { width: 390, height: 844 };
+const m = await signIn("marcus@harbour.example", phone);
+const dean = await signIn("dean@harbour.example", { width: 1360, height: 860 });
+await m.p.waitForTimeout(6000); // let the service worker keep the field pages
+
+await step("offline: pages still open, and an incident with a photo is kept on the phone", async () => {
+  await m.c.setOffline(true);
+  await m.p.goto("/field/report/incident"); await m.p.waitForSelector("text=No signal");
+  await m.p.fill("#title", "Written with no signal"); await m.p.fill("#body", "Door found open at Bay 6."); if (await m.p.locator("#site").inputValue() === "") await m.p.selectOption("#site", { index: 1 });
+  await m.p.setInputFiles("input[type=file]", { name: "door.png", mimeType: "image/png", buffer: Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("pretend picture")]) });
+  await m.p.click("button:has-text('Send')"); await m.p.waitForSelector("text=Saved on this phone"); await m.p.waitForSelector("text=2 waiting to send");
+  assert.equal((await n("select count(*)::int as n from records where title = 'Written with no signal'")).n, 0);
+});
+await step("offline: lone-worker check-ins start and restart, and say nobody can see them", async () => {
+  await m.p.goto("/field"); await m.p.click("text=Start check-ins"); await m.p.fill("#where", "Tank farm"); await m.p.selectOption("#every", "15"); await m.p.click("button:has-text('Start'):not(:has-text('check'))");
+  await m.p.waitForSelector("text=the control room cannot see this yet"); await m.p.click("text=I am safe"); await m.p.waitForSelector("text=4 waiting to send");
+  await m.p.reload(); await m.p.waitForSelector("text=Next check-in");
+});
+await step("offline: asking for help says clearly that it has not been sent", async () => { await m.p.click("text=I need assistance"); await m.p.click("text=Yes, send for help"); await m.p.waitForSelector("text=This has NOT been sent"); await m.p.click("dialog[open] >> text=Close"); });
+await step("back online: everything sends itself, in order, once, and the control room updates without reloading", async () => {
+  await dean.p.goto("/control"); await dean.p.waitForTimeout(1500);
+  await m.c.setOffline(false); await dean.p.waitForSelector("text=Marcus Bell needs assistance", { timeout: 20000 });
+  await m.p.waitForSelector("text=Online", { timeout: 20000 });
+  assert.equal((await n("select count(*)::int as n from records where title = 'Written with no signal'")).n, 1);
+  assert.equal((await n("select count(*)::int as n from evidence where filename = 'door.png' and status = 'verified'")).n, 1);
+  const lw = await n("select status, version from records where title = 'Tank farm'"); assert.equal(lw.status, "active"); assert.equal(lw.version, 2);
+  assert.match((await n("select body from records where type = 'assistance_request'")).body, /Location: 51\.5/);
+});
+await step("a controller can take it, close it with a reason, and it leaves the board", async () => { await dean.p.click("article:has-text('needs assistance') >> text=I am dealing with it"); await dean.p.waitForSelector("text=Dean Whitlock is dealing with it"); await dean.p.click("article:has-text('needs assistance') >> button:has-text('Close')"); await dean.p.fill("dialog[open] textarea", "Spoke to him, he is safe"); await dean.p.click("dialog[open] button:has-text('Close')"); await dean.p.waitForSelector("text=needs assistance", { state: "detached" }); });
+await step("a refused entry is kept on the phone with the reason", async () => {
+  await m.c.setOffline(true); await m.p.goto("/field/report/occurrence"); await m.p.fill("#title", "At a site I have left"); const site = await m.p.locator("#site option").nth(1).getAttribute("value"); await m.p.selectOption("#site", site); await m.p.click("button:has-text('Send')"); await m.p.waitForSelector("text=Saved on this phone");
+  const who = await n("select id, site_ids from people where display_name = 'Marcus Bell'"); await db.query("update people set site_ids = '{}' where id = $1", [who.id]);
+  await m.c.setOffline(false); await m.p.waitForSelector("text=1 needs attention", { timeout: 25000 }); await m.p.click("text=1 needs attention"); await m.p.waitForSelector("text=You are not assigned to that site");
+  await db.query("update people set site_ids = $2 where id = $1", [who.id, who.site_ids]); await m.p.click("dialog[open] >> text=Try again"); await m.p.waitForSelector("text=Online", { timeout: 25000 });
+});
+await step("signing out removes the saved pages", async () => { await m.p.goto("/field/me"); await m.p.click("text=Sign out"); await m.p.waitForURL("**/login"); await m.p.waitForTimeout(500); assert.deepEqual(await m.p.evaluate(async () => (await caches.keys()).filter((k) => k.includes("pages"))), []); });
+await step("messages appear for the other person without reloading", async () => { const a = await signIn("ewa@harbour.example", phone); await a.p.goto("/field/messages"); await a.p.click("text=Eastgate Dock"); await dean.p.goto("/office/messages"); await dean.p.click("nav >> text=Eastgate Dock"); await a.p.waitForSelector("[role=log]"); await dean.p.waitForSelector("[role=log]"); await dean.p.waitForTimeout(1500); await a.p.fill("textarea", "Fence walk done"); await a.p.click("text=Send"); await dean.p.waitForSelector("text=Fence walk done", { timeout: 8000 }); });
+await step("no page threw an error", () => assert.deepEqual([...new Set(errors)], []));
+await browser.close(); await db.end();
+process.exit(failed ? 1 : 0);

@@ -1,46 +1,37 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { currentPrincipal } from "@/lib/page-auth";
-import { listRecords } from "@/server/records";
-import { StatusBadge } from "@/components/status-badge";
-import { can } from "@/domain/access";
-import { minutesUntilDue, urgencyRank } from "@/domain/lone-worker";
-
+import { typeDef } from "@/domain/record-input";
+import { addDays, fromLondon, localParts, spanText, timeText } from "@/domain/time";
+import { ActButton, ActionForm, Countdown } from "@/components/form";
+import { Live } from "@/components/live";
+import { Side } from "@/components/side";
+import { State, opts } from "@/components/ui";
+import { inTenant } from "@/server/action";
+import { signedIn } from "@/server/principal";
+import { findRecords, type RecordRow } from "@/server/records";
+import { findShifts, listCheckpoints } from "@/server/shifts";
+export const metadata: Metadata = { title: "Control room" };
 export const dynamic = "force-dynamic";
-
-/** Live board: overdue first, then the nearest due time. Time is shown in plain words. */
-export default async function ControlRoom() {
-  const p = await currentPrincipal();
-  if (!p) redirect("/login");
-  if (!can(p.role, "live.read")) redirect("/office");
-  const now = new Date();
-  const live = (await listRecords(p, { onlyOpen: true })).filter((r) => r.status === "active" || r.status === "overdue" || r.type === "incident");
-  const sorted = [...live].sort((a, b) => urgencyRank(a.dueAt ? new Date(a.dueAt) : null, now) - urgencyRank(b.dueAt ? new Date(b.dueAt) : null, now));
-  return (
-    <main style={{ padding: "1.25rem" }}>
-      <div className="page-header">
-        <h1>Control room</h1>
-        <span className="muted">Updated {now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}</span>
-      </div>
-      {sorted.length === 0 && <p className="muted">Nothing live. Lone workers and open incidents appear here.</p>}
-      <div className="board">
-        {sorted.map((r) => {
-          const due = r.dueAt ? new Date(r.dueAt) : null;
-          const mins = due ? minutesUntilDue(due, now) : null;
-          return (
-            <article key={r.id} className={`tile-control ${r.status === "overdue" ? "is-overdue" : ""}`}>
-              <div className="mono">{r.reference}</div>
-              <h3 style={{ marginTop: "0.25rem" }}>{r.title}</h3>
-              <p className="muted" style={{ margin: "0 0 0.5rem" }}>{r.siteName ?? "Organisation-wide"}</p>
-              <StatusBadge status={r.status} />
-              {mins !== null && (
-                <p className="clock" style={{ margin: "0.5rem 0 0" }}>
-                  {mins < 0 ? `Overdue by ${Math.abs(mins)} min` : `Due in ${mins} min`}
-                </p>
-              )}
-            </article>
-          );
-        })}
-      </div>
-    </main>
-  );
+export default async function Control() {
+  const p = await signedIn();
+  if (!p.can("live.read")) redirect("/");
+  const now = new Date(), day = localParts(now).date, manage = p.can("live.manage");
+  const [d, points] = await Promise.all([inTenant(p, async ({ db }) => ({
+    live: await findRecords(db, p, { types: ["lone_worker_check", "assistance_request"], statuses: ["active", "overdue"] }), incidents: (await findRecords(db, p, { types: ["incident"], statuses: ["pending"] })).sort((a, b) => rank[a.priority] - rank[b.priority] || a.occurred_at.getTime() - b.occurred_at.getTime()),
+    shifts: (await findShifts(db, p, { from: fromLondon(day, "00:00"), to: fromLondon(addDays(day, 1), "00:00") })).filter((s) => ["scheduled", "on", "missed"].includes(s.status) && s.ends_at > now), log: await findRecords(db, p, { types: ["control_note", "handover"], limit: 12 }) })), listCheckpoints(p)]);
+  const help = d.live.filter((r) => r.type === "assistance_request").sort((a, b) => a.occurred_at.getTime() - b.occurred_at.getTime()), byDue = (a: RecordRow, b: RecordRow) => a.due_at!.getTime() - b.due_at!.getTime(), checks = d.live.filter((r) => r.type === "lone_worker_check"), late = checks.filter((r) => r.status === "overdue" || r.due_at! < now).sort(byDue), fine = checks.filter((r) => !late.includes(r)).sort(byDue);
+  const incidents = d.incidents, critical = incidents.filter((r) => r.priority === "critical"), rest = incidents.filter((r) => r.priority !== "critical"), acts = help.length + late.length + critical.length, handover = d.log.find((r) => r.type === "handover" && r.status === "pending" && r.author_id !== p.id);
+  const Urgent = ({ r }: { r: RecordRow }) => <article className="alert now fresh"><div className="row between" style={{ flexWrap: "nowrap", alignItems: "flex-start" }}><div><h3>{r.type === "lone_worker_check" ? `${r.author_name} has not checked in` : r.type === "assistance_request" ? `${r.author_name} needs assistance` : r.title}</h3><p>{r.site_name ?? "No site given"}{r.type === "lone_worker_check" ? `. ${r.title}` : ""}</p></div><span style={{ textAlign: "right" }}><Countdown to={(r.type === "lone_worker_check" ? r.due_at! : r.occurred_at).toISOString()} since={r.type !== "lone_worker_check"} /><span className="small" style={{ display: "block", marginTop: 4 }}>{r.type === "lone_worker_check" ? "overdue" : "since raised"}</span></span></div>{r.type !== "lone_worker_check" && r.body && <p className="pre small">{r.body.slice(0, 280)}</p>}
+    <div className="row">{r.assignee_name ? <span className="state">{r.assignee_name} is dealing with it</span> : manage && r.type !== "incident" && <ActButton target={{ action: "record.take" }} input={{ id: r.id }} label="I am dealing with it" />}{manage && r.type === "lone_worker_check" && <ActButton target={{ action: "record.checkIn" }} input={{ id: r.id }} label="I have spoken to them" tone="quiet" confirm={`This records that you have confirmed ${r.author_name} is safe, and restarts their clock.`} />}{manage && r.type !== "incident" && <ActButton target={{ action: "record.move" }} input={{ id: r.id, to: "resolved" }} label="Close" tone="quiet" ask={{ name: "note", label: "How was it resolved?" }} confirm={`Only close this once you know ${r.author_name} is safe.`} />}<a href={`/office/records/${r.id}`}>Open record</a></div></article>;
+  return <div className="control" data-theme="control"><div className="shell"><Side p={p} dark /><main><div className="page"><div className="row between"><div><h1 style={{ fontSize: 28 }}>{acts ? `${acts} to act on now` : "Nothing needs action"}</h1><p className="muted">{d.shifts.filter((s) => s.status === "on").length} on shift, {checks.length} working alone, {incidents.length} incident{incidents.length === 1 ? "" : "s"} open</p></div><Live show topics={["records", "shifts", "patrols", "notifications"]} /></div>
+    {handover && <article className="alert"><div className="row between"><h3>Handover from {handover.author_name}</h3><span className="muted">{timeText(handover.occurred_at)}</span></div><p className="pre">{handover.title}{handover.body && `\n${handover.body}`}</p>{manage && <div><ActButton target={{ action: "handover.accept" }} input={{ id: handover.id }} label="I have read this and taken over" /></div>}</article>}
+    <div className="lanes"><section className="lane" aria-label="Act now"><header><h2>Act now</h2></header>{[...help, ...late, ...critical].map((r) => <Urgent key={r.id} r={r} />)}{!acts && <div className="alert"><p className="muted">Missed check-ins, requests for help and critical incidents appear here as they happen.</p></div>}
+      <header style={{ marginTop: 10 }}><h2>Open incidents</h2></header>{rest.length ? rest.map((r) => <article key={r.id} className="alert"><div className="row between" style={{ flexWrap: "nowrap" }}><div><h3><a href={`/office/records/${r.id}`} style={{ textDecoration: "none" }}>{r.title}</a></h3><p className="muted">{r.site_name ?? "No site"}, {r.author_name}. {spanText(now.getTime() - r.occurred_at.getTime())} ago</p></div>{r.priority === "high" && <span className="state warn">Serious</span>}</div></article>) : <p className="muted">None waiting for review.</p>}</section>
+      <section className="lane" aria-label="Working alone"><header><h2>Working alone</h2></header>{fine.length ? fine.map((r) => <article key={r.id} className="alert"><div className="row between" style={{ flexWrap: "nowrap" }}><div><h3><a href={`/office/records/${r.id}`} style={{ textDecoration: "none" }}>{r.author_name}</a></h3><p className="muted">{r.title}{r.site_name && `, ${r.site_name}`}</p></div><Countdown to={r.due_at!.toISOString()} /></div></article>) : <p className="muted">Nobody has check-ins running.</p>}
+        <header style={{ marginTop: 10 }}><h2>Today’s shifts</h2></header>{d.shifts.length ? <div className="panel flush"><ul className="list">{d.shifts.map((s) => <li key={s.id}><span><strong>{s.person_name}</strong><span className="muted small" style={{ display: "block" }}>{s.site_name}, {timeText(s.starts_at)} to {timeText(s.ends_at)}</span></span><State is={s.status} /></li>)}</ul></div> : <p className="muted">No more shifts today.</p>}</section>
+      <section className="lane" aria-label="Control log"><header><h2>Control log</h2></header><div className="panel"><ActionForm newId target={{ action: "record.create" }} extra={{ type: "control_note" }} submit="Add to log" saved="Added" fields={[{ name: "title", label: "What happened", required: true }]} /></div>
+        {d.log.length > 0 && <div className="panel flush"><ul className="list">{d.log.map((r) => <li key={r.id}><span>{r.type === "handover" && <strong>{typeDef(r.type).label}: </strong>}{r.title}<span className="small muted" style={{ display: "block" }}>{r.author_name}</span></span><span className="mono small muted">{timeText(r.occurred_at)}</span></li>)}</ul></div>}
+        <div className="panel"><details><summary>Hand over the control room</summary><ActionForm newId target={{ action: "record.create" }} extra={{ type: "handover" }} submit="Hand over" saved="Waiting for the next controller to accept" fields={[{ name: "title", label: "Summary", required: true }, { name: "body", label: "What the next controller must know and do", type: "long", required: true }, { name: "siteId", label: "Site", type: "select", value: "", options: [{ value: "", label: "Every site" }, ...opts(p.sites)] }]} /></details></div>
+        {points.length > 0 && <div className="panel flush"><h2>Patrol checkpoints</h2><ul className="list">{points.map((c) => <li key={c.id}><span>{c.name}<span className="small muted" style={{ display: "block" }}>{c.site_name}</span></span><span className="small muted">{c.last_at ? `${spanText(now.getTime() - c.last_at.getTime())} ago` : "Not visited"}</span></li>)}</ul></div>}</section></div></div></main></div></div>;
 }
+const rank = { critical: 0, high: 1, normal: 2 };

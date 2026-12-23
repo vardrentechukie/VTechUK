@@ -1,50 +1,48 @@
-# Build, test and deploy to Cloud Run (London). Run by a Cloud Build trigger on the protected branch.
-# Substitutions are set on the trigger. No secret values appear here: runtime secrets come from Secret Manager.
+# Test, build, migrate, then deploy both services to London. Run by a trigger on main, or: gcloud builds submit --config cloudbuild.yaml --substitutions=...
+# Values marked REQUIRED have no safe default. Nothing secret appears here.
 substitutions:
   _REGION: europe-west2
-  _SERVICE: vtechuk
-  _REPO: vtechuk
-  _SQL_INSTANCE: vtechuk-db
-  _FIREBASE_API_KEY: ""
-  _FIREBASE_AUTH_DOMAIN: ""
-  _FIREBASE_PROJECT_ID: ""
-  _IDENTITY_TENANT_ID: ""
-options:
-  logging: CLOUD_LOGGING_ONLY
+  _PUBLIC_URL: ""             # REQUIRED, for example https://app.vardren.co.uk
+  _PLATFORM_URL: ""           # REQUIRED, for example https://platform.vardren.co.uk
+  _FIREBASE_WEB_API_KEY: ""   # REQUIRED, public by design
+  _FIREBASE_AUTH_DOMAIN: ""   # REQUIRED
+  _EMAIL_FROM: ""             # REQUIRED, a sender verified with the email provider
+  _VAPID_PUBLIC_KEY: ""       # REQUIRED, public half of the phone alert keys
+  _BEHIND_LB: "0"             # 1 once infra/domain.sh has been run
+  _INGRESS: all               # internal-and-cloud-load-balancing once infra/domain.sh has been run
+  _THEO: "THEO_ENABLED=0"     # for example THEO_ENABLED=1|THEO_TERMS_CONFIRMED=1|THEO_MODEL=...|THEO_LOCATION=europe-west2
+options: { logging: CLOUD_LOGGING_ONLY, dynamicSubstitutions: true }
+serviceAccount: projects/${PROJECT_ID}/serviceAccounts/vtechuk-deploy@${PROJECT_ID}.iam.gserviceaccount.com
+timeout: 1800s
+images: ["${_REGION}-docker.pkg.dev/${PROJECT_ID}/vtechuk/app:${BUILD_ID}"]
 steps:
-  - id: image
+  - id: check
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args: ["-c", 'for v in "${_PUBLIC_URL}" "${_PLATFORM_URL}" "${_FIREBASE_WEB_API_KEY}" "${_FIREBASE_AUTH_DOMAIN}" "${_EMAIL_FROM}" "${_VAPID_PUBLIC_KEY}"; do [ -n "$$v" ] || { echo "Set every REQUIRED substitution in cloudbuild.yaml"; exit 1; }; done']
+  - id: build
     name: gcr.io/cloud-builders/docker
-    args:
-      - build
-      - --build-arg=NEXT_PUBLIC_FIREBASE_API_KEY=${_FIREBASE_API_KEY}
-      - --build-arg=NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=${_FIREBASE_AUTH_DOMAIN}
-      - --build-arg=NEXT_PUBLIC_FIREBASE_PROJECT_ID=${_FIREBASE_PROJECT_ID}
-      - --build-arg=NEXT_PUBLIC_IDENTITY_TENANT_ID=${_IDENTITY_TENANT_ID}
-      - -t
-      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:${COMMIT_SHA}
-      - .
+    args: [build, -t, "${_REGION}-docker.pkg.dev/${PROJECT_ID}/vtechuk/app:${BUILD_ID}", .]
   - id: push
     name: gcr.io/cloud-builders/docker
-    args: [push, "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:${COMMIT_SHA}"]
-  - id: deploy
-    name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    args: [push, "${_REGION}-docker.pkg.dev/${PROJECT_ID}/vtechuk/app:${BUILD_ID}"]
+  - id: migrate
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
     entrypoint: gcloud
-    args:
-      - run
-      - deploy
-      - ${_SERVICE}
-      - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:${COMMIT_SHA}
-      - --region=${_REGION}
-      - --platform=managed
-      - --service-account=vtechuk-web@${PROJECT_ID}.iam.gserviceaccount.com
-      - --add-cloudsql-instances=${PROJECT_ID}:${_REGION}:${_SQL_INSTANCE}
-      - --set-env-vars=AUTH_MODE=identity-platform,GCP_PROJECT_ID=${PROJECT_ID}
-      - --set-secrets=DATABASE_URL=vtechuk-database-url:latest,CRON_SECRET=vtechuk-cron-secret:latest
-      - --min-instances=1
-      - --max-instances=20
-      - --concurrency=80
-      - --cpu-boost
-      - --execution-environment=gen2
-      - --allow-unauthenticated
-images:
-  - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}:${COMMIT_SHA}
+    args: [run, jobs, deploy, vtechuk-migrate, "--image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/vtechuk/app:${BUILD_ID}", "--region=${_REGION}", --command=node, --args=scripts/migrate.mjs, --max-retries=0,
+      "--service-account=vtechuk-migrate@${PROJECT_ID}.iam.gserviceaccount.com", "--set-cloudsql-instances=${PROJECT_ID}:${_REGION}:vtechuk-db",
+      "--set-secrets=OWNER_DATABASE_URL=vtechuk-owner-url:latest,APP_DB_PASSWORD=vtechuk-app-password:latest,PLATFORM_DB_PASSWORD=vtechuk-platform-password:latest", --execute-now, --wait]
+  - id: company
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args: [run, deploy, vtechuk, "--image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/vtechuk/app:${BUILD_ID}", "--region=${_REGION}", "--ingress=${_INGRESS}", --allow-unauthenticated,
+      "--service-account=vtechuk-web@${PROJECT_ID}.iam.gserviceaccount.com", "--add-cloudsql-instances=${PROJECT_ID}:${_REGION}:vtechuk-db", --memory=1Gi, --min-instances=1, --max-instances=10, --concurrency=200, --timeout=1800, --cpu-boost,
+      "--set-env-vars=^|^SURFACE=company|REQUIRE_MFA=1|BEHIND_LOAD_BALANCER=${_BEHIND_LB}|GCP_PROJECT_ID=${PROJECT_ID}|PUBLIC_URL=${_PUBLIC_URL}|FIREBASE_WEB_API_KEY=${_FIREBASE_WEB_API_KEY}|FIREBASE_AUTH_DOMAIN=${_FIREBASE_AUTH_DOMAIN}|INTAKE_BUCKET=${PROJECT_ID}-vtechuk-intake|EVIDENCE_BUCKET=${PROJECT_ID}-vtechuk-evidence|DOCUMENTS_BUCKET=${PROJECT_ID}-vtechuk-documents|VAPID_PUBLIC_KEY=${_VAPID_PUBLIC_KEY}|VAPID_SUBJECT=${_PUBLIC_URL}|EMAIL_FROM=${_EMAIL_FROM}|${_THEO}",
+      "--set-secrets=DATABASE_URL=vtechuk-app-url:latest,CRON_SECRET=vtechuk-cron-secret:latest,RESEND_API_KEY=vtechuk-resend-key:latest,VAPID_PRIVATE_KEY=vtechuk-vapid-private:latest"]
+  - id: platform
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args: [run, deploy, vtechuk-platform, "--image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/vtechuk/app:${BUILD_ID}", "--region=${_REGION}", "--ingress=${_INGRESS}", --allow-unauthenticated,
+      "--service-account=vtechuk-platform@${PROJECT_ID}.iam.gserviceaccount.com", "--add-cloudsql-instances=${PROJECT_ID}:${_REGION}:vtechuk-db", --max-instances=2,
+      "--set-env-vars=^|^SURFACE=platform|REQUIRE_MFA=1|BEHIND_LOAD_BALANCER=${_BEHIND_LB}|GCP_PROJECT_ID=${PROJECT_ID}|PUBLIC_URL=${_PUBLIC_URL}|FIREBASE_WEB_API_KEY=${_FIREBASE_WEB_API_KEY}|FIREBASE_AUTH_DOMAIN=${_FIREBASE_AUTH_DOMAIN}",
+      "--set-secrets=DATABASE_URL=vtechuk-app-url:latest,PLATFORM_DATABASE_URL=vtechuk-platform-url:latest"]

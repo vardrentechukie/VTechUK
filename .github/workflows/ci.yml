@@ -1,0 +1,36 @@
+name: Checks
+on: { push: { branches: [main] }, pull_request: {} }
+permissions: { contents: read }
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    services:
+      postgres: { image: "postgres:16", env: { POSTGRES_PASSWORD: ci }, ports: ["5432:5432"], options: --health-cmd pg_isready --health-interval 5s --health-retries 10 }
+    env:
+      OWNER_DATABASE_URL: postgres://cloudowner:ci@127.0.0.1:5432/vtechuk
+      DATABASE_URL: postgres://vardren_app:app@127.0.0.1:5432/vtechuk
+      PLATFORM_DATABASE_URL: postgres://vardren_platform:platform@127.0.0.1:5432/vtechuk
+      TEST_OWNER_URL: postgres://cloudowner:ci@127.0.0.1:5432/vtechuk
+      TEST_APP_URL: postgres://vardren_app:app@127.0.0.1:5432/vtechuk
+      TEST_PLATFORM_URL: postgres://vardren_platform:platform@127.0.0.1:5432/vtechuk
+      CRON_SECRET: ci-only-secret-0123456789-0123456789
+      NEXT_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      # The owner is a plain role, as on Cloud SQL: not a superuser, and unable to bypass row level security.
+      - run: |
+          psql postgres://postgres:ci@127.0.0.1:5432/postgres -c "create role cloudowner login createrole createdb password 'ci'" -c "create database vtechuk owner cloudowner"
+          APP_DB_PASSWORD=app PLATFORM_DB_PASSWORD=platform npm run db:migrate
+          npm run db:seed:dev
+      - name: Every role, against the running application
+        run: |
+          (AUTH_MODE=dev SURFACE=all STORAGE=local npm run dev > dev.log 2>&1 &)
+          curl --retry 30 --retry-delay 1 --retry-all-errors -sf http://localhost:3000/api/health
+          npm run test:e2e || { tail -50 dev.log; exit 1; }
+      - run: npm run test:db
+      - run: npm run build

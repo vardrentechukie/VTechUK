@@ -1,6 +1,20 @@
 # Vardren on Google Cloud: system design
 
-Status: proposal for review. No build is included. This document sets out a new system design for Vardren that deploys on Google Cloud, takes its domain rules and proven parts from the `vardrentechukie/VardrenTechUK` repository, and uses the colour palette Kyle set in December 2026.
+Status: built, with the changes below. Written before the build, so where a later section differs from this list, the list is right.
+
+| Designed | Built | Why |
+| --- | --- | --- |
+| Firestore and Pub/Sub for live updates | PostgreSQL notifications, passed to open screens | One store, no copy of live data to keep in step or secure |
+| Roles in sign-in claims | Roles in the database, read on every request | Removing someone takes effect at once |
+| A database role that bypasses row level security for the overdue sweep | The job works through organisations one at a time | Cloud SQL does not allow that role, and nothing needs it |
+| Private database address | An address that accepts only Google's authenticated connector | No network to run, same protection from the internet |
+| Firebase Cloud Messaging, Cloud Tasks | Standard web push, and an outbox table with retries | Works on the same phones with one less service |
+| BigQuery | Reports straight from PostgreSQL | Not needed at this size |
+| Cloud Run Jobs for background work | Cloud Scheduler calling the application | Same work, simpler to run |
+| Customer-managed encryption keys | Google-managed keys | Can be added to the buckets and database later if a client requires it |
+| Payroll adjustments, automatic deletion at the end of retention, moving data from the old system | Not built | Need your decisions first |
+
+This document sets out a new system design for Vardren that deploys on Google Cloud, takes its domain rules and proven parts from the `vardrentechukie/VardrenTechUK` repository, and uses the colour palette Kyle set in December 2026.
 
 ---
 

@@ -1,45 +1,35 @@
-/**
- * Roles and capabilities. Pure rules: no I/O.
- * The server derives the principal from a verified token and the database. The browser never supplies a role or an organisation.
- */
+/** Roles and capabilities. Pure rules. The server derives them from the people table, never from the browser. */
 export const roles = ["officer", "supervisor", "controller", "administrator"] as const;
 export type Role = (typeof roles)[number];
+export const roleLabel: Record<Role, string> = { officer: "Officer", supervisor: "Supervisor", controller: "Controller", administrator: "Administrator" };
 
 export const capabilities = [
-  "record.create",
-  "record.submit",
-  "record.review",
-  "record.amend",
-  "record.read",
-  "live.read",
-  "job.sweep",
-  "admin.manage",
+  "record.create", "record.review", "record.amend", "live.read", "live.manage", "workforce.manage", "compliance.manage", "ops.manage",
+  "intel.use", "medical.read", "evidence.manage", "documents.manage", "clients.manage", "payroll.manage", "reports.read", "admin.manage", "theo.use",
 ] as const;
 export type Capability = (typeof capabilities)[number];
 
+const supervisor: Capability[] = ["record.create", "record.review", "record.amend", "live.read", "workforce.manage", "compliance.manage", "ops.manage", "evidence.manage", "documents.manage", "reports.read"];
 const grants: Record<Role, readonly Capability[]> = {
-  officer: ["record.create", "record.submit", "record.read"],
-  supervisor: ["record.create", "record.submit", "record.review", "record.amend", "record.read", "live.read"],
-  controller: ["record.create", "record.read", "live.read"],
-  administrator: ["record.create", "record.submit", "record.review", "record.amend", "record.read", "live.read", "admin.manage"],
+  officer: ["record.create"],
+  supervisor,
+  controller: ["record.create", "live.read", "live.manage", "ops.manage"],
+  administrator: [...supervisor, "live.manage", "clients.manage", "payroll.manage", "admin.manage", "theo.use"],
 };
 
-export function can(role: Role, capability: Capability): boolean {
-  return grants[role].includes(capability);
+/** Granted to a named person on top of their role. Medical and intelligence are never part of a role, administrators included. */
+export const personalGrants = [
+  ["medical.read", "Medical records"], ["intel.use", "Intelligence"], ["payroll.manage", "Payroll"], ["clients.manage", "Clients and contracts"], ["theo.use", "Theo"],
+] as const satisfies readonly (readonly [Capability, string])[];
+
+export function capabilitiesFor(role: Role, extra: readonly string[]): Set<Capability> {
+  const allowed = new Set<string>(personalGrants.map(([c]) => c));
+  return new Set<Capability>([...grants[role], ...(extra.filter((c) => allowed.has(c)) as Capability[])]);
 }
 
-/**
- * Which records a person may read.
- * Officers see records they wrote. Supervisors and controllers see records on their assigned sites.
- * Administrators see the whole organisation.
- */
-export type ReadScope =
-  | { kind: "own"; personId: string }
-  | { kind: "sites"; siteIds: readonly string[] }
-  | { kind: "all" };
-
-export function readScope(principal: { role: Role; personId: string; siteIds: readonly string[] }): ReadScope {
-  if (principal.role === "administrator") return { kind: "all" };
-  if (principal.role === "officer") return { kind: "own", personId: principal.personId };
-  return { kind: "sites", siteIds: principal.siteIds };
-}
+/** Modules an organisation can have switched on. Anything not listed here is part of the core and always on. */
+export const modules = [
+  ["people", "People"], ["compliance", "Compliance"], ["intelligence", "Intelligence"], ["evidence", "Evidence"], ["documents", "Documents"],
+  ["clients", "Clients"], ["payroll", "Payroll"], ["theo", "Theo"],
+] as const;
+export type ModuleId = (typeof modules)[number][0];

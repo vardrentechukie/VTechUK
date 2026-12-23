@@ -1,10 +1,6 @@
 import { redirect } from "next/navigation";
-import { currentPrincipal } from "@/lib/page-auth";
-
+import { homeFor, signedIn } from "@/server/principal";
 export default async function Home() {
-  const p = await currentPrincipal();
-  if (!p) redirect("/login");
-  if (p.role === "officer") redirect("/field");
-  if (p.role === "controller") redirect("/control");
-  redirect("/office");
+  if (process.env.SURFACE === "platform") redirect("/platform");
+  redirect(homeFor((await signedIn()).role));
 }

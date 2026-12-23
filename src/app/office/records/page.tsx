@@ -1,57 +1,21 @@
-import Link from "next/link";
-import { currentPrincipal } from "@/lib/page-auth";
-import { listRecords } from "@/server/records";
-import { StatusBadge } from "@/components/status-badge";
-import { recordTypes, type RecordType } from "@/domain/record-input";
-
-export const dynamic = "force-dynamic";
-
-const typeLabel: Record<RecordType, string> = {
-  incident: "Incident",
-  notebook_entry: "Notebook",
-  lone_worker_check: "Lone worker",
-  patrol_checkpoint: "Patrol",
-  form_submission: "Form",
-};
-
-export default async function RecordsPage({ searchParams }: { searchParams: Promise<{ type?: string }> }) {
-  const { type } = await searchParams;
-  const filter = type && (recordTypes as readonly string[]).includes(type) ? (type as RecordType) : undefined;
-  const p = (await currentPrincipal())!;
-  const records = await listRecords(p, { type: filter });
-  return (
-    <>
-      <div className="page-header">
-        <h1>Records</h1>
-        <form method="get" style={{ display: "flex", gap: "0.5rem" }}>
-          <label htmlFor="type" className="sr-only">Type</label>
-          <select id="type" name="type" defaultValue={filter ?? ""} style={{ width: "auto" }}>
-            <option value="">All types</option>
-            {recordTypes.map((t) => (
-              <option key={t} value={t}>{typeLabel[t]}</option>
-            ))}
-          </select>
-          <button className="btn btn-quiet" type="submit">Filter</button>
-        </form>
-      </div>
-      <div className="card" style={{ padding: 0, overflowX: "auto" }}>
-        <table>
-          <thead><tr><th>Reference</th><th>Type</th><th>Title</th><th>Site</th><th>Author</th><th>Status</th></tr></thead>
-          <tbody>
-            {records.length === 0 && <tr><td colSpan={6} className="muted">No records match.</td></tr>}
-            {records.map((r) => (
-              <tr key={r.id}>
-                <td className="mono"><Link href={`/office/records/${r.id}`}>{r.reference}</Link></td>
-                <td>{typeLabel[r.type]}</td>
-                <td>{r.title}</td>
-                <td>{r.siteName ?? "Organisation-wide"}</td>
-                <td>{r.authorName}</td>
-                <td><StatusBadge status={r.status} /></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </>
-  );
+import type { Metadata } from "next";
+import { recordStatuses, type RecordStatus } from "@/domain/lifecycle";
+import { recordTypeDefs, recordTypes, typeDef } from "@/domain/record-input";
+import { Live } from "@/components/live";
+import { RecordTable } from "@/components/record-table";
+import { Empty, Head, Panel } from "@/components/ui";
+import { signedIn } from "@/server/principal";
+import { isRecordType, listRecords } from "@/server/records";
+export const metadata: Metadata = { title: "Records" };
+const label: Record<string, string> = { draft: "Draft", pending: "Waiting for review", active: "Active", overdue: "Overdue", approved: "Approved", rejected: "Sent back", resolved: "Resolved", locked: "Locked", archived: "Archived" };
+export default async function Records({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
+  const p = await signedIn(), q = await searchParams, type = isRecordType(q.type) ? q.type : undefined, status = recordStatuses.find((s) => s === q.status) as RecordStatus | undefined;
+  const rows = await listRecords(p, { types: type && [type], statuses: status && [status], siteId: p.siteIds.find((s) => s === q.site), text: q.q?.trim() || undefined });
+  const shown = recordTypes.filter((t) => { const s = (recordTypeDefs[t] as { sensitivity?: string }).sensitivity; return !s || (s === "medical" ? p.can("medical.read") : p.can("intel.use") && p.has("intelligence")); });
+  return <><Live topics={["records"]} /><Head tint={type ? typeDef(type).tint : "peach"} title={type ? typeDef(type).plural : "Records"} actions={<a className="btn" href={`/office/records/new${type ? `?type=${type}` : ""}`}>New record</a>}>{rows.length === 200 ? "Showing the latest 200. Narrow the search to see others." : `${rows.length} shown`}</Head>
+    <div className="page"><form className="filters" method="get"><label className="sr" htmlFor="q">Search</label><input id="q" className="input" type="search" name="q" placeholder="Search words or reference" defaultValue={q.q} />
+      <label className="sr" htmlFor="t">Type</label><select id="t" name="type" className="input" defaultValue={type ?? ""}><option value="">Every type</option>{shown.map((t) => <option key={t} value={t}>{recordTypeDefs[t].plural}</option>)}</select>
+      <label className="sr" htmlFor="s">State</label><select id="s" name="status" className="input" defaultValue={status ?? ""}><option value="">Every state</option>{Object.entries(label).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+      <label className="sr" htmlFor="site">Site</label><select id="site" name="site" className="input" defaultValue={q.site ?? ""}><option value="">Every site</option>{p.sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select><button className="btn quiet">Show</button></form>
+      <Panel flush>{rows.length ? <RecordTable rows={rows} type={!type} /> : <Empty>No records match.</Empty>}</Panel></div></>;
 }

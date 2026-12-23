@@ -1,0 +1,2 @@
+import { ActionForm } from "./form";
+export const SignDocument = ({ id, name }: { id: string; name: string }) => <ActionForm target={{ action: "document.sign" }} extra={{ id }} submit="Sign" saved="Signed" fields={[{ name: "typedName", label: "Type your full name to sign", required: true, placeholder: name }, { name: "agree", label: "I have read this document and understand it", type: "check", wide: true }]} />;

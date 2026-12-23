@@ -1,15 +1,22 @@
-# Infrastructure
+# Going live
 
-| File | Purpose |
-| --- | --- |
-| `setup-gcp.sh` | One-time setup per project: APIs, Artifact Registry, service accounts, Cloud SQL (London, HA, PITR), database user and secrets, evidence bucket. Idempotent. |
-| `migrate.sh` | Applies `sql/*.sql` in order as the owner role. Run before the first deploy and on each schema change. |
-| `schedule-sweep.sh` | Creates or updates the Cloud Scheduler job that calls `/api/jobs/sweep` every five minutes. |
+None of this has been run against a real Google Cloud project yet. Use a development project first, all the way through, before production. It creates resources you pay for: the two-zone database is the largest cost.
 
-Deploy: a Cloud Build trigger on the protected branch runs `cloudbuild.yaml`, which runs the typecheck and tests inside the Docker build, pushes the image and deploys to Cloud Run in `europe-west2`.
+1. **Create a project** with billing. In the console, switch on **Identity Platform** and note the web API key and auth domain.
+2. **Run** `FIRST_PLATFORM_ADMIN=you@… PUBLIC_URL=https://… infra/setup.sh PROJECT_ID` as an owner. It is safe to run again. To set how long evidence is kept, add `EVIDENCE_RETENTION`: that is a legal decision, so there is no default.
+3. **Add two secrets**, then run step 2 again: `vtechuk-resend-key` (your email provider key) and `vtechuk-vapid-private` (from `npx web-push generate-vapid-keys`).
+4. **Deploy** with `gcloud builds submit --config cloudbuild.yaml --project PROJECT_ID --substitutions=_PUBLIC_URL=…,…`. It runs the checks, applies migrations, and deploys both services. Then make yourself the first platform administrator:
+   - `gcloud run jobs execute vtechuk-migrate --region europe-west2 --update-env-vars FIRST_PLATFORM_ADMIN=you@… --wait`
+   - add the same email as a user in Identity Platform (outside any tenant) and use the password reset link it can send you, which also verifies the address.
+5. **Schedule the jobs**: `infra/schedule.sh PROJECT_ID`. Until this is done, missed lone-worker check-ins are not raised.
+6. **Your own addresses** (optional): `infra/domain.sh PROJECT_ID app.… platform.…`, then deploy again with `_BEHIND_LB=1,_INGRESS=internal-and-cloud-load-balancing`.
+7. **Create the first organisation** in the platform console. Its administrator is emailed an invitation.
 
-Known checks before production:
+## Before real people rely on it
 
-1. `sweep_overdue_lone_workers` is owned by `vardren_sweeper`, which needs `BYPASSRLS`. Cloud SQL restricts role attributes, so confirm the owner can create a role with `BYPASSRLS` in staging. If it cannot, move the sweep to a Cloud Run job connecting as a dedicated role that holds `BYPASSRLS`, and keep the function out of the application role's reach.
-2. Private IP to Cloud SQL needs Service Networking and a VPC connector if other services must reach the database. The default network is used in the setup script.
-3. The Identity Platform tenant per organisation and the custom claims (`org_id`, `role`, `sites`) must be set by an administrator through the Admin SDK. The application trusts only those claims.
+- Set a monitoring alert on the `vtechuk-minute` job. If it stops, nobody is told about missed check-ins. The platform console shows when it last ran.
+- Test on real phones: photo upload, alerts (iPhones need Vardren added to the home screen), and an hour with no signal.
+- Set up an authenticator app as an administrator. Google's local emulator does not support that step, so it has not been tested.
+- Restore a backup into a spare instance and time it.
+- Get an independent security test, and complete a data protection impact assessment: the system holds location, medical and intelligence data.
+- Theo: confirm Google's data terms, and that your chosen model processes in the UK, before setting `THEO_TERMS_CONFIRMED=1`. Test its answers with invented data first.

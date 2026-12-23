@@ -1,65 +1,26 @@
-import { notFound } from "next/navigation";
-import { currentPrincipal } from "@/lib/page-auth";
-import { getRecord } from "@/server/records";
-import { StatusBadge } from "@/components/status-badge";
-import { RecordActions } from "./record-actions";
-import { can } from "@/domain/access";
-import { HttpError } from "@/server/errors";
-
-export const dynamic = "force-dynamic";
-
+import { isFinal } from "@/domain/lifecycle";
+import { typeDef } from "@/domain/record-input";
+import { whenText } from "@/domain/time";
+import { ActButton, ActionForm } from "@/components/form";
+import { Live } from "@/components/live";
+import { Head, Panel, State, bytes } from "@/components/ui";
+import { Upload } from "@/components/upload";
+import { orNotFound } from "@/server/page";
+import { signedIn } from "@/server/principal";
+import { recordDetail } from "@/server/records";
 export default async function RecordPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
-  const p = (await currentPrincipal())!;
-  let record;
-  try {
-    record = await getRecord(p, id);
-  } catch (error) {
-    if (error instanceof HttpError && error.status === 404) notFound();
-    throw error;
-  }
-  return (
-    <>
-      <div className="page-header">
-        <div>
-          <p className="mono muted" style={{ margin: 0 }}>{record.reference} · version {record.version}</p>
-          <h1>{record.title}</h1>
-        </div>
-        <StatusBadge status={record.status} />
-      </div>
-      <div className="card">
-        <p className="muted" style={{ margin: 0 }}>
-          {record.siteName ?? "Organisation-wide"} · {record.authorName} · updated {new Date(record.updatedAt).toLocaleString("en-GB")}
-          {record.dueAt && <> · due {new Date(record.dueAt).toLocaleString("en-GB")}</>}
-        </p>
-        <p style={{ whiteSpace: "pre-wrap" }}>{record.body || "No details."}</p>
-        <RecordActions id={record.id} status={record.status} title={record.title} body={record.body} canAmend={can(p.role, "record.amend")} canReview={can(p.role, "record.review")} isAuthor={record.authorId === p.personId} />
-      </div>
-      <div className="card">
-        <h2>History</h2>
-        <table>
-          <thead><tr><th>Version</th><th>When</th><th>Status</th><th>Title</th><th>Reason</th></tr></thead>
-          <tbody>
-            {record.versions.map((v) => (
-              <tr key={v.version}>
-                <td>{v.version}</td>
-                <td>{new Date(v.createdAt).toLocaleString("en-GB")}</td>
-                <td>{v.status}</td>
-                <td>{v.title}</td>
-                <td>{v.reason}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="card">
-        <h2>Audit</h2>
-        <ul style={{ margin: 0, paddingLeft: "1.25rem" }}>
-          {record.audit.map((a, i) => (
-            <li key={i}><span className="mono">{new Date(a.createdAt).toLocaleString("en-GB")}</span> · {a.action} · {a.actor ?? "System"}</li>
-          ))}
-        </ul>
-      </div>
-    </>
-  );
+  const p = await signedIn(), { record: r, versions, evidence, moves, mayEdit } = await orNotFound(recordDetail(p, (await params).id));
+  const mine = r.author_id === p.id;
+  return <><Live topics={["records"]} /><Head tint={typeDef(r.type).tint} title={r.title} code={r.reference}>{typeDef(r.type).label}{r.site_name && ` at ${r.site_name}`}. Written by {r.author_name}.</Head>
+    <div className="page"><div className="split"><div className="stack">
+      {r.sensitivity !== "standard" && <p className="note">Restricted: only people cleared for {r.sensitivity} records can read this, and each time someone does is recorded.</p>}
+      <Panel title="What was recorded"><p className="pre">{r.body || "No details were given."}</p></Panel>
+      {p.has("evidence") && <Panel title="Evidence" flush>{evidence.length > 0 && <ul className="list">{evidence.map((e) => <li key={e.id}><span><a className="strong" href={`/office/evidence/${e.id}`}>{e.filename}</a><span className="small muted" style={{ display: "block" }}>{e.who}, {whenText(e.created_at)}, {bytes(e.size_bytes)}</span></span><State is={e.status} /></li>)}</ul>}<div style={{ padding: "4px 20px 18px" }}>{(mine || p.can("evidence.manage") || p.can("live.manage")) ? <Upload kind="evidence" target={r.id} label="Add evidence" /> : !evidence.length && <p className="muted">None.</p>}</div></Panel>}
+      <Panel title="History"><ul className="history">{versions.map((v, i) => { const old = versions[i + 1], changed = old && (old.title !== v.title || old.body !== v.body); return <li key={v.version}><strong>{v.who ?? "Vardren"}</strong> <span className="muted">{whenText(v.created_at)}, version {v.version}</span><div>{v.reason}</div>{changed && <details className="small"><summary>What it said before</summary><div className="note">{old.title !== v.title && <p className="strong">{old.title}</p>}<p className="pre">{old.body || "No details."}</p></div></details>}</li>; })}</ul></Panel>
+    </div><div className="stack">
+      <Panel><div className="stack"><div><State is={r.status} /></div>{moves.map((m) => <ActButton key={m.to} target={{ action: "record.move" }} input={{ id: r.id, to: m.to }} label={m.label} confirm={m.confirm} tone={m.to === "approved" || m.to === "resolved" || m.to === "pending" ? "" : "quiet"} ask={m.to === "rejected" ? { name: "note", label: "What needs changing?" } : undefined} />)}
+        {r.status === "pending" && mine && <p className="small muted">Someone else reviews your own records.</p>}
+        <dl className="facts small"><dt>Happened</dt><dd>{whenText(r.occurred_at)}</dd><dt>Last change</dt><dd>{whenText(r.updated_at)}</dd><dt>Version</dt><dd>{r.version}</dd>{r.due_at && <><dt>Check-in due</dt><dd>{whenText(r.due_at)}</dd></>}{r.assignee_name && <><dt>Dealing with it</dt><dd>{r.assignee_name}</dd></>}</dl></div></Panel>
+      {mayEdit && <Panel><details><summary>{isFinal(r.status) ? "Amend this locked record" : "Correct this record"}</summary><ActionForm key={r.version} target={{ action: "record.amend" }} extra={{ id: r.id }} submit="Save correction" fields={[{ name: "title", label: "In a few words", required: true, value: r.title }, { name: "body", label: "Details", type: "long", value: r.body }, { name: "reason", label: "Why is it being changed?", required: true, hint: "Kept in the history with what it said before." }]} /></details></Panel>}
+    </div></div></div></>;
 }

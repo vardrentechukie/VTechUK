@@ -1,7 +1,5 @@
 # Documentation
 
-| Path | What is in it |
-| --- | --- |
-| `design/system-design.md` | System design: palette, shells, data model, Google Cloud architecture, decisions and phases. |
-| `auth/` | Identity Platform notes and the Google Cloud steps for dev. |
-| `reuse/` | Decision record for database tenant isolation, carried over from the previous repository. |
+- [System design](design/system-design.md): the original design, with a list at the top of what changed when it was built.
+- [Going live](../infra/README.md)
+- `auth/`: Identity Platform notes carried over from the previous repository. Where they differ, `infra/setup.sh` is current.

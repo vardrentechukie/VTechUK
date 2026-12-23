@@ -1,52 +1,47 @@
 import { z } from "zod";
-import { HttpError, errorResponse } from "@/server/errors";
-import { assertSameOrigin, jsonBody } from "@/server/request";
-import { createSession, principalFromSession, sessionCookie, sessionExpiryMs } from "@/server/principal";
+import { cookies } from "next/headers";
+import { limit, parse } from "@/server/action";
+import { appPool, platformPool } from "@/server/db";
+import { HttpError } from "@/server/errors";
+import { devMode, devSession, openSession, readSession, sessionHours } from "@/server/identity";
+import { homeFor, platformAdminFromCookie, principalFromCookie, sessionCookie } from "@/server/principal";
+import { callerAddress, readJson, route } from "@/server/web";
 
-export const dynamic = "force-dynamic";
+const isPlatform = () => process.env.SURFACE === "platform" || process.env.SURFACE === "all";
+const pool = () => (process.env.SURFACE === "platform" ? platformPool() : appPool());
 
-const body = z.object({
-  idToken: z.string().min(20).max(4096).optional(),
-  /** Development only: "dev:<orgId>:<subject>:<role>:<siteIds>". Refused unless AUTH_MODE=dev and not production. */
-  devPrincipal: z.string().max(400).optional(),
+/** Which Identity Platform tenant an organisation code signs in to. Unknown codes get an answer of the same shape. */
+export const GET = route(async (req) => {
+  await limit(`org:${callerAddress(req)}`, 60, 300, pool());
+  const slug = (new URL(req.url).searchParams.get("org") ?? "").trim().toLowerCase();
+  const row = (await appPool().query("select identity_tenant_id from organisation_for_slug($1)", [slug])).rows[0];
+  return { tenant: row?.identity_tenant_id ?? "unknown" };
 });
 
-/** Exchanges a freshly signed-in Identity Platform ID token for an httpOnly session cookie. */
-export async function POST(req: Request) {
-  try {
-    assertSameOrigin(req);
-    const parsed = body.safeParse(await jsonBody(req));
-    if (!parsed.success) throw new HttpError(400, "Sign in again");
-    let cookie: string;
-    if (parsed.data.devPrincipal) {
-      if (process.env.AUTH_MODE !== "dev" || process.env.NODE_ENV === "production") throw new HttpError(403, "Development sign-in is off");
-      cookie = parsed.data.devPrincipal;
-    } else if (parsed.data.idToken) {
-      cookie = await createSession(parsed.data.idToken);
-    } else {
-      throw new HttpError(400, "Sign in again");
-    }
-    const principal = await principalFromSession(cookie);
-    if (!principal) throw new HttpError(403, "This account is not set up for Vardren. Ask your administrator.");
-    const home = principal.role === "officer" ? "/field" : principal.role === "controller" ? "/control" : "/office";
-    const response = Response.json({ home });
-    response.headers.append("Set-Cookie", cookieHeader(cookie, sessionExpiryMs() / 1000));
-    return response;
-  } catch (error) {
-    return errorResponse(error);
+const body = z.object({ idToken: z.string().max(8000).optional(), dev: z.object({ org: z.string().nullable(), email: z.string() }).optional() });
+export const POST = route(async (req) => {
+  await limit(`session:${callerAddress(req)}`, 60, 300, pool());
+  const input = parse(body, await readJson(req));
+  let cookie: string;
+  if (input.dev && devMode()) cookie = devSession(input.dev.org, input.dev.email);
+  else if (input.idToken) cookie = await openSession(input.idToken).catch(() => { throw new HttpError(401, "That sign-in did not work. Try again."); });
+  else throw new HttpError(400, "Sign in again");
+
+  const claims = await readSession(cookie);
+  let home: string | null = null;
+  if (claims && !claims.tenantId && isPlatform()) {
+    if (process.env.REQUIRE_MFA === "1" && !claims.secondFactor) throw new HttpError(403, "Set up your authenticator app to continue.", { code: "mfa-required" });
+    // First sign-in ties the listed email to this one account.
+    if (claims.subject && claims.emailVerified) await platformPool().query("update platform_admins set identity_subject = $2 where email = $1 and active and identity_subject is null", [claims.email, claims.subject]);
+    home = (await platformAdminFromCookie(cookie)) ? "/platform" : null;
+  } else if (claims) {
+    const p = await principalFromCookie(cookie, false);
+    if (p && process.env.REQUIRE_MFA === "1" && p.role !== "officer" && !claims.secondFactor) throw new HttpError(403, "Set up your authenticator app to continue.", { code: "mfa-required" });
+    home = p && homeFor(p.role);
   }
-}
+  if (!home) throw new HttpError(403, "This account cannot use Vardren. Ask your administrator.");
+  (await cookies()).set(sessionCookie, cookie, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge: sessionHours * 3600 });
+  return { home };
+}, true);
 
-export async function DELETE(req: Request) {
-  assertSameOrigin(req);
-  const response = Response.json({ ok: true });
-  response.headers.append("Set-Cookie", cookieHeader("", 0));
-  return response;
-}
-
-function cookieHeader(value: string, maxAgeSeconds: number): string {
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  return `${sessionCookie}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(maxAgeSeconds)}${secure}`;
-}
-
-
+export const DELETE = route(async () => { (await cookies()).delete(sessionCookie); }, true);
