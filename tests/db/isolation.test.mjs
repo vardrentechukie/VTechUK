@@ -14,7 +14,7 @@ const as = async (org, sql, params = []) => {
 test.before(async () => {
   if (skip) return;
   app = new pg.Pool({ connectionString: TEST_APP_URL }); platform = new pg.Pool({ connectionString: TEST_PLATFORM_URL }); owner = new pg.Pool({ connectionString: TEST_OWNER_URL });
-  [a, b] = (await platform.query("select id from organisations order by slug limit 2")).rows.map((r) => r.id);
+  [a, b] = (await platform.query("select id from organisations where slug in ('harbour', 'northfield') order by slug")).rows.map((r) => r.id);
 });
 test.after(() => Promise.all([app, platform, owner].map((p) => p?.end())));
 
