@@ -9,7 +9,7 @@ import { signedIn } from "@/server/principal";
 import { findItems, mayManage } from "@/server/registers";
 import { findRecords } from "@/server/records";
 import { findShifts } from "@/server/shifts";
-export const metadata: Metadata = { title: "Today" };
+export const metadata: Metadata = { title: "To do" };
 export default async function Today() {
   const p = await signedIn(), now = new Date(), day = localParts(now).date;
   const d = await inTenant(p, async ({ db }) => {
@@ -21,7 +21,7 @@ export default async function Today() {
       hours: p.can("workforce.manage") ? await findShifts(db, p, { from: new Date(now.getTime() - 60 * 86_400_000), to: now, statuses: ["finished", "missed"] }) : [], shifts: await findShifts(db, p, { from: fromLondon(day, "00:00"), to: fromLondon(addDays(day, 1), "00:00") }) };
   });
   const urgent = d.overdue.length + d.help.length, total = d.review.length + d.requests.length + d.hours.length;
-  return <><Live topics={["records", "shifts", "notifications"]} /><Head tint="yellow" title="Today" actions={<a className="btn" href="/office/records/new">New record</a>}>{urgent ? `${urgent} live alert${urgent === 1 ? "" : "s"} now. ` : ""}{total ? `${total} thing${total === 1 ? "" : "s"} waiting for a decision.` : "Nothing is waiting for a decision."}</Head>
+  return <><Live topics={["records", "shifts", "notifications"]} /><Head title="To do" actions={<a className="btn" href="/office/records/new">New record</a>}>{urgent ? `${urgent} live alert${urgent === 1 ? "" : "s"} now. ` : ""}{total ? `${total} thing${total === 1 ? "" : "s"} waiting for a decision.` : "Nothing is waiting for a decision."}</Head>
     <div className="page">
       {urgent > 0 && <a className="note bad strong" href={p.can("live.read") ? "/control" : "/office/records"}>{d.help.length > 0 && `${d.help.length} request${d.help.length === 1 ? "" : "s"} for assistance. `}{d.overdue.length > 0 && `${d.overdue.length} overdue lone-worker check${d.overdue.length === 1 ? "" : "s"}. `}Open the control room.</a>}
       <div className="split"><div className="stack">

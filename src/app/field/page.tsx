@@ -1,33 +1,41 @@
-import { hoursText, timeText, whenText } from "@/domain/time";
+import { addDays, dayText, fromLondon, hoursText, localParts, timeText, whenText } from "@/domain/time";
 import { Assistance, BookOn, LoneWorker } from "@/components/field";
 import { ActButton } from "@/components/form";
 import { Live } from "@/components/live";
-import { State } from "@/components/ui";
+import { Faces, State } from "@/components/ui";
+import { weekStart } from "@/components/week-board";
 import { inTenant } from "@/server/action";
 import { signedIn } from "@/server/principal";
 import { findItems } from "@/server/registers";
 import { findRecords } from "@/server/records";
-import { findShifts } from "@/server/shifts";
+import { findShifts, shiftCompany } from "@/server/shifts";
 
 export default async function FieldHome() {
   const p = await signedIn();
   const now = new Date();
-  const { check, shifts, tasks, briefings, sent } = await inTenant(p, async ({ db }) => ({
+  const today = localParts(now).date, monday = weekStart(today);
+  const { check, shifts, tasks, briefings, sent, week } = await inTenant(p, async ({ db }) => ({
     check: (await findRecords(db, p, { types: ["lone_worker_check"], statuses: ["active", "overdue"], mine: true, limit: 1 }))[0],
     shifts: await findShifts(db, p, { from: new Date(now.getTime() - 86_400_000), to: new Date(now.getTime() + 14 * 86_400_000), mine: true, statuses: ["scheduled", "on", "missed"] }),
     tasks: await findItems(db, p, "task", { status: "open", mine: true }), briefings: (await findItems(db, p, "briefing", { status: "active" })).slice(0, 5),
+    week: (await findShifts(db, p, { from: fromLondon(monday, "00:00"), to: fromLondon(addDays(monday, 7), "00:00"), mine: true })).filter((s) => s.status !== "cancelled"),
     sent: await findRecords(db, p, { statuses: ["rejected"], mine: true }),
   }));
   const shift = shifts.find((s) => s.status === "on") ?? shifts.find((s) => s.ends_at > now);
   const near = shift && (shift.status === "on" || shift.starts_at.getTime() - now.getTime() < 3_600_000);
+  const company = shift?.status === "on" ? await inTenant(p, ({ db }) => shiftCompany(db, p, shift)) : null;
+  const planned = week.reduce((n, s) => n + Math.round((s.ends_at.getTime() - s.starts_at.getTime()) / 60_000) - s.break_minutes, 0);
   const phone = String(p.settings.controlPhone ?? "");
   return <><Live topics={["records", "shifts"]} /><h1 className="sr">Home</h1>
-    {(check || near || !shift) && <LoneWorker person={p.id} sites={p.sites} controlPhone={phone} server={check ? { id: check.id, title: check.title, dueAt: check.due_at!.toISOString(), interval: check.interval_minutes ?? 60 } : null} />}
-    {shift ? <section className={`next ${check ? "m-grey" : ""}`} aria-label="Your shift"><h2>{shift.status === "on" ? "You are on shift" : near ? "Your shift is about to start" : "Your next shift"}</h2><p>{shift.site_name}<br />{shift.status === "on" ? `Started ${timeText(shift.started_at!)}. Ends ${timeText(shift.ends_at)}.` : `${whenText(shift.starts_at)} to ${timeText(shift.ends_at)} (${hoursText(Math.round((shift.ends_at.getTime() - shift.starts_at.getTime()) / 60_000))})`}</p>{near && <BookOn person={p.id} shift={{ id: shift.id, status: shift.status }} />}</section>
-      : <p className="muted">You have no shifts in the next two weeks.</p>}
+    <div className="duty">{!check && (shift ? <section className={`next shift ${near ? "" : "plain"}`} aria-label="Your shift"><div><h2>{shift.status === "on" ? `Active shift · ${timeText(shift.starts_at)} to ${timeText(shift.ends_at)}` : near ? `Starting soon · ${timeText(shift.starts_at)} to ${timeText(shift.ends_at)}` : "Your next shift"}</h2><p className="small">{shift.site_name}{!near && `, ${whenText(shift.starts_at)} to ${timeText(shift.ends_at)}`}</p></div>{near && <BookOn person={p.id} shift={{ id: shift.id, status: shift.status }} />}</section>
+      : <p className="muted">You have no shifts in the next two weeks.</p>)}
+    <LoneWorker person={p.id} sites={p.sites} controlPhone={phone} shiftLine={shift?.status === "on" ? { title: `Active shift · ${timeText(shift.starts_at)} to ${timeText(shift.ends_at)}`, site: shift.site_name } : null} server={check ? { id: check.id, title: check.title, dueAt: check.due_at!.toISOString(), interval: check.interval_minutes ?? 60 } : null} /></div>
     <Assistance person={p.id} sites={p.sites} controlPhone={phone} />
+    <section aria-label="This week"><div className="row between" style={{ marginBottom: 6 }}><h2>This week</h2><a className="small muted" href="/field/shifts">{planned ? `${hoursText(planned)} scheduled` : "Nothing scheduled"}</a></div><div className="week">{Array.from({ length: 7 }, (_, i) => addDays(monday, i)).map((d) => { const has = week.some((s) => localParts(s.starts_at).date === d); return <div key={d} className={`${d === today ? "now" : ""} ${has ? "has" : ""}`}><span aria-hidden>{dayText(`${d}T12:00:00Z`)[0]}</span><b aria-label={`${dayText(`${d}T12:00:00Z`)}${has ? ", you have a shift" : ""}`}>{Number(d.slice(8))}</b><i /></div>; })}</div></section>
+    {company && <div className="pair"><a className="panel" href="/field/patrol"><span>Patrol points<br /><strong>{company.total ? `${company.done}/${company.total}` : "None"}</strong></span>{company.total > 0 && <span className="bar plain"><i style={{ width: `${(company.done / company.total) * 100}%` }} /></span>}</a><div className="panel"><span>On site with you</span>{company.names.length ? <Faces names={company.names} /> : <span className="muted small">Nobody else is booked on</span>}</div></div>}
+    {check && shift?.status === "on" && <BookOn person={p.id} shift={{ id: shift.id, status: shift.status }} quiet />}
     {sent.length > 0 && <section className="panel flush"><h2>Sent back to you</h2><ul className="list">{sent.map((r) => <li key={r.id}><a href={`/field/records/${r.id}`}>{r.title}</a><State is={r.status} /></li>)}</ul></section>}
-    <div className="tiles"><a className="tile m-peach" href="/field/report/incident">Report an incident</a><a className="tile m-lavender" href="/field/report/notebook_entry">Notebook</a><a className="tile m-ice" href="/field/report/occurrence">Occurrence book</a><a className="tile m-mint" href="/field/patrol">Patrol</a></div>
+    <div className="tiles"><a className="tile m-peach" href="/field/report/incident">Report an incident</a><a className="tile m-lavender" href="/field/report/notebook_entry">Notebook</a><a className="tile m-grey" href="/field/report/occurrence">Occurrence book</a><a className="tile m-yellow" href="/field/report/statement">Statement</a></div>
     {tasks.length > 0 && <section className="panel flush"><h2>Your tasks</h2><ul className="list">{tasks.map((t) => <li key={t.id}><span>{t.title}{t.data.detail && <span className="muted small" style={{ display: "block" }}>{t.data.detail}</span>}</span><DoneTask id={t.id} /></li>)}</ul></section>}
     {briefings.length > 0 && <section className="panel stack"><h2>Briefings</h2>{briefings.map((b) => <details key={b.id}><summary>{b.title}</summary><p className="pre">{b.data.detail}</p></details>)}</section>}
   </>;

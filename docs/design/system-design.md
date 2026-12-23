@@ -12,6 +12,7 @@ Status: built, with the changes below. Written before the build, so where a late
 | BigQuery | Reports straight from PostgreSQL | Not needed at this size |
 | Cloud Run Jobs for background work | Cloud Scheduler calling the application | Same work, simpler to run |
 | Customer-managed encryption keys | Google-managed keys | Can be added to the buckets and database later if a client requires it |
+| Section 5 and 6 look: module colour bands, Poppins titles, a black control room, side menu | A white window on lavender with a floating black rail, pill tabs, stat cards and a weekly board; on the phone, a yellow shift card with slide controls and a black bottom bar. Yellow, lavender, grey and black only, set in Inter | Chosen by the owner from a picture, 23 December 2026 |
 | Payroll adjustments, automatic deletion at the end of retention, moving data from the old system | Not built | Need your decisions first |
 
 This document sets out a new system design for Vardren that deploys on Google Cloud, takes its domain rules and proven parts from the `vardrentechukie/VardrenTechUK` repository, and uses the colour palette Kyle set in December 2026.

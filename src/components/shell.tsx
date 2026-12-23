@@ -1,0 +1,45 @@
+import { Plus } from "lucide-react";
+import type { ReactNode } from "react";
+import { brand } from "@/config/brand";
+import { roleLabel } from "@/domain/access";
+import { registerKinds } from "@/domain/register-kinds";
+import { counts } from "@/server/me";
+import type { Principal } from "@/server/principal";
+import { mayManage } from "@/server/registers";
+import { Rail, Tabs, type Section, type Tab } from "./chrome";
+import { SignOut } from "./live";
+import { initials } from "./ui";
+
+/** The window every signed-in desktop page sits in. */
+export function Frame({ sections, home, name, detail, actions, children, menu }: { sections: Section[]; home: string; name: string; detail: string; actions?: ReactNode; children: ReactNode; menu?: ReactNode }) {
+  return <div className="window"><div className="railbox"><Rail sections={sections}><button type="button" className="me" popoverTarget="account" aria-label={`Your account: ${name}`}>{initials(name)}</button></Rail>
+    <div id="account" popover="auto" className="account"><div className="stack"><p><strong>{name}</strong><br /><span className="muted small">{detail}</span></p>{menu}<div><SignOut /></div></div></div></div>
+    <div><header className="top no-print"><div className="row between"><a href={home}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img className="mark" src={brand.assets.wordmark} alt="Vardren home" width={122} height={26} /></a><div className="row">{actions}</div></div><Tabs sections={sections} /></header>
+      <main className="work">{children}</main></div></div>;
+}
+
+/** Sections by what people are doing. Only what this person can open is listed, and a section with nothing in it does not appear. */
+export async function Shell({ p, children }: { p: Principal; children: ReactNode }) {
+  const n = await counts(p);
+  const kinds = (group: string): Tab[] => registerKinds.filter((k) => k.group === group && mayManage(p, k)).map((k) => ({ href: `/office/registers/${k.id}`, label: k.plural }));
+  const on = (ok: boolean, ...tabs: Tab[]) => (ok ? tabs : []);
+  const live = p.can("live.read"), records = (type: string, label: string) => ({ href: `/office/records?type=${type}`, label });
+  const sections: Section[] = [
+    { id: "live", label: "Live", tabs: [...on(live, { href: "/control", label: "Live board" }), { href: "/office", label: "To do" }, records("incident", "Incidents"), records("assistance_request", "Assistance"), records("lone_worker_check", "Lone worker"), ...on(live, records("handover", "Handovers")), { href: "/office/records", label: "All records" }] },
+    { id: "people", label: "People", tabs: [{ href: "/office/people", label: "People" }, ...kinds("People")] },
+    { id: "shifts", label: "Shifts", tabs: [{ href: "/office/shifts", label: "Shifts" }] },
+    { id: "operations", label: "Operations", tabs: kinds("Operations") },
+    { id: "compliance", label: "Compliance", tabs: kinds("Compliance") },
+    { id: "messages", label: "Messages", tabs: [{ href: "/office/messages", label: "Messages", count: n.chat }, { href: "/office/notifications", label: "Notifications", count: n.notes }] },
+    { id: "documents", label: "Evidence and documents", tabs: [...on(p.has("documents"), { href: "/office/documents", label: "Documents" }), ...on(p.can("evidence.manage") && p.has("evidence"), { href: "/office/evidence", label: "Evidence" }), ...on(p.can("evidence.manage") || p.can("documents.manage"), { href: "/office/sharing", label: "Sharing" })] },
+    { id: "intelligence", label: "Intelligence", tabs: kinds("Intelligence") },
+    { id: "clients", label: "Clients", tabs: kinds("Clients") },
+    { id: "payroll", label: "Payroll", tabs: [...on(p.can("payroll.manage") && p.has("payroll"), { href: "/office/payroll", label: "Pay runs" }), ...kinds("Payroll")] },
+    { id: "reports", label: "Reports", tabs: [...on(p.can("reports.read"), { href: "/office/reports", label: "Reports" }), ...on(p.can("theo.use") && p.has("theo"), { href: "/office/theo", label: "Ask Theo" })] },
+    { id: "settings", label: "Settings", tabs: on(p.can("admin.manage"), { href: "/office/settings", label: "Settings" }, { href: "/office/audit", label: "Audit trail" }) },
+  ];
+  return <Frame sections={sections.filter((s) => s.tabs.length)} home="/" name={p.name} detail={`${roleLabel[p.role]}, ${p.organisationName}`} menu={<a href="/field">Open the field app</a>}
+    actions={<>{live && <a className="btn soft" href="/office/records/new?type=handover">Shift handover</a>}<a className="btn yellow" href="/office/records/new?type=incident"><Plus size={17} aria-hidden />Log incident</a></>}>{children}</Frame>;
+}

@@ -118,6 +118,14 @@ export const listCheckpoints = (p: Principal) => inTenant(p, async ({ db }) =>
     left join lateral (select c.scanned_at, x.display_name as who from patrol_scans c join people x on x.id = c.person_id where c.checkpoint_id = i.id order by c.scanned_at desc limit 1) l on true
     where i.kind = 'checkpoint' and i.status = 'active' and i.site_id = any($1::uuid[]) order by s.name, (i.data->>'order')::numeric nulls last, i.title`, [p.siteIds])).rows);
 
+/** For the officer's home page: colleagues on shift at the same site, and which checkpoints have been visited since the shift began. */
+export async function shiftCompany(db: PoolClient, p: Principal, shift: ShiftRow): Promise<{ names: string[]; done: number; total: number }> {
+  if (shift.person_id !== p.id) throw refuse();
+  const names = (await db.query("select p.display_name as n from shifts h join people p on p.id = h.person_id where h.site_id = $1 and h.status = 'on' and h.person_id <> $2 order by n", [shift.site_id, p.id])).rows.map((r) => r.n as string);
+  const c = (await db.query("select count(*)::int as total, count(*) filter (where exists (select 1 from patrol_scans s where s.checkpoint_id = i.id and s.scanned_at >= $2))::int as done from items i where i.kind = 'checkpoint' and i.status = 'active' and i.site_id = $1", [shift.site_id, shift.started_at ?? shift.starts_at])).rows[0];
+  return { names, done: c.done, total: c.total };
+}
+
 /** Fifteen minutes after a shift should have started with nobody booked on, it is marked missed and the site's managers are told. */
 export async function sweepMissedShifts(db: PoolClient, org: string): Promise<number> {
   const { rows } = await db.query("update shifts set status = 'missed' where status = 'scheduled' and starts_at < now() - interval '15 minutes' returning id, site_id");

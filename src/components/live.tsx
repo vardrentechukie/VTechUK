@@ -1,5 +1,5 @@
 "use client";
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 /** Re-reads the page when something it shows changes. Falls back to every 30 seconds if the live connection is down, and says so. */
@@ -18,14 +18,6 @@ export function Live({ topics, show = false }: { topics: readonly string[]; show
     return () => { source.close(); clearInterval(slow); clearTimeout(timer); };
   }, [router]);
   return show ? <span className={`signal ${up ? "" : "off"}`} role="status">{up ? "Live" : "Live updates lost. Checking every 30 seconds."}</span> : null;
-}
-export function NavLink({ href, label, tint, count, also }: { href: string; label: string; tint: string; count?: number; also?: string }) {
-  const path = usePathname();
-  const here = path === href || (href !== "/office" && href !== "/platform" && path.startsWith(`${href}/`)) || (also && path.startsWith(also));
-  return <a className={`nav m-${tint}`} href={href} aria-current={here ? "page" : undefined}>{label}{!!count && <span className="count" aria-label={`${count} new`}>{count > 99 ? "99+" : count}</span>}</a>;
-}
-export function MenuToggle() {
-  return <button type="button" className="btn quiet small menu-toggle" aria-label="Menu" onClick={(e) => e.currentTarget.closest(".side")?.classList.toggle("open")}>Menu</button>;
 }
 export function SignOut({ person }: { person?: string }) {
   const [asking, setAsking] = useState(0);

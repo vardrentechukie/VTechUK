@@ -1,15 +1,17 @@
 # Going live
 
-None of this has been run against a real Google Cloud project yet. Use a development project first, all the way through, before production. It creates resources you pay for: the two-zone database is the largest cost.
+Project: `vardren-tech-uk-518501`, region `europe-west2`.
+
+None of this has been run against a real Google Cloud project yet. The first run through is the test of these steps, so do it before any real data goes in. It creates resources you pay for: the two-zone database is the largest cost.
 
 1. **Create a project** with billing. In the console, switch on **Identity Platform** and note the web API key and auth domain.
-2. **Run** `FIRST_PLATFORM_ADMIN=you@… PUBLIC_URL=https://… infra/setup.sh PROJECT_ID` as an owner. It is safe to run again. To set how long evidence is kept, add `EVIDENCE_RETENTION`: that is a legal decision, so there is no default.
+2. **Run** `FIRST_PLATFORM_ADMIN=you@… PUBLIC_URL=https://… infra/setup.sh vardren-tech-uk-518501` as an owner. It is safe to run again. Evidence files are kept for 7 years and cannot be deleted sooner.
 3. **Add two secrets**, then run step 2 again: `vtechuk-resend-key` (your email provider key) and `vtechuk-vapid-private` (from `npx web-push generate-vapid-keys`).
-4. **Deploy** with `gcloud builds submit --config cloudbuild.yaml --project PROJECT_ID --substitutions=_PUBLIC_URL=…,…`. It runs the checks, applies migrations, and deploys both services. Then make yourself the first platform administrator:
+4. **Deploy** with `gcloud builds submit --config cloudbuild.yaml --project vardren-tech-uk-518501 --substitutions=_PUBLIC_URL=…,…`. It runs the checks, applies migrations, and deploys both services. Then make yourself the first platform administrator:
    - `gcloud run jobs execute vtechuk-migrate --region europe-west2 --update-env-vars FIRST_PLATFORM_ADMIN=you@… --wait`
    - add the same email as a user in Identity Platform (outside any tenant) and use the password reset link it can send you, which also verifies the address.
-5. **Schedule the jobs**: `infra/schedule.sh PROJECT_ID`. Until this is done, missed lone-worker check-ins are not raised.
-6. **Your own addresses** (optional): `infra/domain.sh PROJECT_ID app.… platform.…`, then deploy again with `_BEHIND_LB=1,_INGRESS=internal-and-cloud-load-balancing`.
+5. **Schedule the jobs**: `infra/schedule.sh vardren-tech-uk-518501`. Until this is done, missed lone-worker check-ins are not raised.
+6. **Your own addresses** (optional): `infra/domain.sh vardren-tech-uk-518501 app.… platform.…`, then deploy again with `_BEHIND_LB=1,_INGRESS=internal-and-cloud-load-balancing`.
 7. **Create the first organisation** in the platform console. Its administrator is emailed an invitation.
 
 ## Before real people rely on it

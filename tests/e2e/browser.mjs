@@ -21,12 +21,12 @@ await step("offline: pages still open, and an incident with a photo is kept on t
   await m.p.goto("/field/report/incident"); await m.p.waitForSelector("text=No signal");
   await m.p.fill("#title", "Written with no signal"); await m.p.fill("#body", "Door found open at Bay 6."); if (await m.p.locator("#site").inputValue() === "") await m.p.selectOption("#site", { index: 1 });
   await m.p.setInputFiles("input[type=file]", { name: "door.png", mimeType: "image/png", buffer: Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("pretend picture")]) });
-  await m.p.click("button:has-text('Send')"); await m.p.waitForSelector("text=Saved on this phone"); await m.p.waitForSelector("text=2 waiting to send");
+  await m.p.click("button:has-text('Send')"); await m.p.waitForSelector(".next >> text=Saved on this phone"); await m.p.waitForSelector("text=2 waiting to send");
   assert.equal((await n("select count(*)::int as n from records where title = 'Written with no signal'")).n, 0);
 });
 await step("offline: lone-worker check-ins start and restart, and say nobody can see them", async () => {
   await m.p.goto("/field"); await m.p.click("text=Start check-ins"); await m.p.fill("#where", "Tank farm"); await m.p.selectOption("#every", "15"); await m.p.click("button:has-text('Start'):not(:has-text('check'))");
-  await m.p.waitForSelector("text=the control room cannot see this yet"); await m.p.click("text=I am safe"); await m.p.waitForSelector("text=4 waiting to send");
+  await m.p.waitForSelector("text=the control room cannot see this yet"); await m.p.waitForTimeout(300); { const s = m.p.locator(".lone .slide"), b = await s.boundingBox(); await m.p.mouse.move(b.x + 30, b.y + 30); await m.p.mouse.down(); await m.p.mouse.move(b.x + b.width - 20, b.y + 32, { steps: 8 }); await m.p.mouse.up(); } await m.p.waitForSelector("text=4 waiting to send");
   await m.p.reload(); await m.p.waitForSelector("text=Next check-in");
 });
 await step("offline: asking for help says clearly that it has not been sent", async () => { await m.p.click("text=I need assistance"); await m.p.click("text=Yes, send for help"); await m.p.waitForSelector("text=This has NOT been sent"); await m.p.click("dialog[open] >> text=Close"); });
@@ -41,7 +41,7 @@ await step("back online: everything sends itself, in order, once, and the contro
 });
 await step("a controller can take it, close it with a reason, and it leaves the board", async () => { await dean.p.click("article:has-text('needs assistance') >> text=I am dealing with it"); await dean.p.waitForSelector("text=Dean Whitlock is dealing with it"); await dean.p.click("article:has-text('needs assistance') >> button:has-text('Close')"); await dean.p.fill("dialog[open] textarea", "Spoke to him, he is safe"); await dean.p.click("dialog[open] button:has-text('Close')"); await dean.p.waitForSelector("text=needs assistance", { state: "detached" }); });
 await step("a refused entry is kept on the phone with the reason", async () => {
-  await m.c.setOffline(true); await m.p.goto("/field/report/occurrence"); await m.p.fill("#title", "At a site I have left"); const site = await m.p.locator("#site option").nth(1).getAttribute("value"); await m.p.selectOption("#site", site); await m.p.click("button:has-text('Send')"); await m.p.waitForSelector("text=Saved on this phone");
+  await m.c.setOffline(true); await m.p.goto("/field/report/occurrence"); await m.p.fill("#title", "At a site I have left"); const site = await m.p.locator("#site option").nth(1).getAttribute("value"); await m.p.selectOption("#site", site); await m.p.click("button:has-text('Send')"); await m.p.waitForSelector(".next >> text=Saved on this phone");
   const who = await n("select id, site_ids from people where display_name = 'Marcus Bell'"); await db.query("update people set site_ids = '{}' where id = $1", [who.id]);
   await m.c.setOffline(false); await m.p.waitForSelector("text=1 needs attention", { timeout: 25000 }); await m.p.click("text=1 needs attention"); await m.p.waitForSelector("text=You are not assigned to that site");
   await db.query("update people set site_ids = $2 where id = $1", [who.id, who.site_ids]); await m.p.click("dialog[open] >> text=Try again"); await m.p.waitForSelector("text=Online", { timeout: 25000 });

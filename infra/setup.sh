@@ -51,8 +51,9 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 echo '{"rule":[{"action":{"type":"Delete"},"condition":{"age":1}}]}' > "$T/life.json"
 echo "[{\"origin\":[\"$PUBLIC_URL\"],\"method\":[\"PUT\"],\"responseHeader\":[\"content-type\",\"x-goog-if-generation-match\",\"x-goog-content-length-range\"],\"maxAgeSeconds\":3600}]" > "$T/cors.json"
 g storage buckets update "gs://$P-vtechuk-intake" --lifecycle-file="$T/life.json" --cors-file="$T/cors.json"
-# How long evidence must be kept is a legal decision, so it is not guessed. For example EVIDENCE_RETENTION=2y.
-[ -z "${EVIDENCE_RETENTION:-}" ] || g storage buckets update "gs://$P-vtechuk-evidence" --retention-period="$EVIDENCE_RETENTION"
+# Seven years, as decided on 23 December 2026. Until it runs out nobody can delete a file, administrators included. The period can still be
+# changed because the policy is not locked. Locking it is permanent, so that is left for a person to do deliberately.
+g storage buckets update "gs://$P-vtechuk-evidence" --retention-period="${EVIDENCE_RETENTION:-7y}"
 
 echo "6. Sign-in: one tenant per organisation, authenticator apps on, nobody can register themselves"
 curl -sS --fail-with-body -X PATCH "https://identitytoolkit.googleapis.com/admin/v2/projects/$P/config?updateMask=multiTenant.allowTenants,client.permissions,signIn.email,mfa" \

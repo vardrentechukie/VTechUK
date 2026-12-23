@@ -51,5 +51,5 @@ Open http://localhost:3000. Organisation `harbour`, and one of: `marcus@harbour.
 - Who someone is comes from Identity Platform. What they may do comes from the database, on every request. Never from the browser.
 - Every tenant query runs inside `withTenant`. Row level security is the second lock, not the only one.
 - Nobody reviews, approves or shares their own work.
-- Colour comes from `tokens.css`. Yellow always carries black text. Grey is never text.
+- Colour comes from `tokens.css`. The screens use yellow, lavender, grey and black. Yellow always carries black text; red means act now.
 - No service account keys. British English.

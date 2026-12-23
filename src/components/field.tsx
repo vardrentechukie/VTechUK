@@ -5,6 +5,7 @@ import { discard, flush, queueAction, queueFile, retry, waiting, type Entry } fr
 import { mimeOf } from "@/lib/client";
 import { spanText, timeText } from "@/domain/time";
 import { Countdown } from "./form";
+import { Slide } from "./slide";
 
 const say = (r: Awaited<ReturnType<typeof flush>>, id: string) => {
   const own = r.sent.get(id);
@@ -70,7 +71,7 @@ export function EntryForm({ person, type, sites, hint, critical, files: takesFil
     setBusy(false); setEnd(result); setV(blank); setFiles([]);
     scrollTo({ top: 0 });
   }
-  if (end) return <div className={`next ${end.state === "refused" ? "alarm" : "m-mint"}`} role="status"><h2>{end.state === "sent" ? "Sent" : end.state === "kept" ? "Saved on this phone" : "Not accepted"}</h2><p>{end.state === "sent" ? <>Your reference is <span className="mono strong">{end.reference}</span>.</> : end.why}{end.state === "refused" && " What you wrote is kept. Tap the status at the top of the screen."}</p><a className="btn" href="/field">Done</a><button className="btn quiet" onClick={() => setEnd(null)}>Write another</button></div>;
+  if (end) return <div className={`next ${end.state === "refused" ? "alarm" : ""}`} role="status"><h2>{end.state === "sent" ? "Sent" : end.state === "kept" ? "Saved on this phone" : "Not accepted"}</h2><p>{end.state === "sent" ? <>Your reference is <span className="mono strong">{end.reference}</span>.</> : end.why}{end.state === "refused" && " What you wrote is kept. Tap the status at the top of the screen."}</p><a className="btn" href="/field">Done</a><button className="btn quiet" onClick={() => setEnd(null)}>Write another</button></div>;
   return <form className="form" onSubmit={send}>
     <p className="muted">{hint}</p>
     {sites.length !== 1 && <div className="field"><label htmlFor="site">Site</label><select id="site" className="input" required value={v.siteId} onChange={(e) => set({ siteId: e.target.value })}><option value="" disabled>Choose</option>{sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}<option value="none">Not at a site</option></select></div>}
@@ -87,7 +88,7 @@ export function EntryForm({ person, type, sites, hint, critical, files: takesFil
 
 export type Check = { id: string; title: string; dueAt: string; interval: number };
 /** The lone-worker clock. Works without signal, but says plainly that nobody can see it until it has been sent. */
-export function LoneWorker({ person, server, sites, controlPhone }: { person: string; server: Check | null; sites: Site[]; controlPhone: string }) {
+export function LoneWorker({ person, server, sites, controlPhone, shiftLine }: { /** The shift this sits inside, shown on the same card. */ shiftLine: { title: string; site: string } | null; person: string; server: Check | null; sites: Site[]; controlPhone: string }) {
   const store = `vardren.check.${person}`;
   const [check, setCheck] = useState<Check | null>(server);
   const [unsent, setUnsent] = useState(false);
@@ -118,8 +119,8 @@ export function LoneWorker({ person, server, sites, controlPhone }: { person: st
     if (r.stopped !== "offline" && r.stopped !== "signed-out") location.reload();
   }
   const warning = unsent && <p className="strong">No signal: the control room cannot see this yet.{controlPhone && <> Call them on <a href={`tel:${controlPhone}`}>{controlPhone}</a>.</>}</p>;
-  if (check) return <section className={`next ${late ? "alarm" : "m-mint"}`} aria-label="Lone-worker check"><h2>{late ? "You have missed a check-in" : "Next check-in"}</h2><Countdown className="big" to={check.dueAt} /><p>{check.title}. Every {check.interval} minutes.</p>{warning}
-    <button className="btn" disabled={busy} onClick={() => { const at = new Date(); void change({ ...check, dueAt: new Date(at.getTime() + check.interval * 60_000).toISOString() }, "I am safe", "record.checkIn", { id: check.id, at: at.toISOString() }); }}>I am safe</button>
+  if (check) return <section className={`next lone ${late ? "alarm" : ""}`} aria-label="Lone-worker check">{shiftLine && <div><h2>{shiftLine.title}</h2><p className="small">{shiftLine.site}</p></div>}<div><p className="strong">{late ? "You have missed a check-in" : "Next check-in"}</p><Countdown className="big" to={check.dueAt} /><p className="small" style={{ marginTop: 6 }}>{check.title}. Every {check.interval} minutes.</p></div>{warning}
+    <Slide label="Slide to check in" disabled={busy} onDone={() => { const at = new Date(); void change({ ...check, dueAt: new Date(at.getTime() + check.interval * 60_000).toISOString() }, "I am safe", "record.checkIn", { id: check.id, at: at.toISOString() }); }} />
     <button className="btn quiet" disabled={busy} onClick={() => change(null, "Finished lone working", "record.move", { id: check.id, to: "resolved" })}>I have finished lone working</button></section>;
   return <section className="panel stack"><div className="row between"><h2>Working alone?</h2>{!starting && <button className="btn small" onClick={() => setStarting(true)}>Start check-ins</button>}</div>{warning}
     {starting && <form className="form" onSubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget), id = crypto.randomUUID(), at = new Date(), interval = Number(f.get("every")), title = String(f.get("where")); void change({ id, title, interval, dueAt: new Date(at.getTime() + interval * 60_000).toISOString() }, "Started lone working", "record.create", { id, type: "lone_worker_check", title, siteId: String(f.get("site") ?? "") || null, checkInMinutes: interval, occurredAt: at.toISOString() }); }}>
@@ -153,18 +154,22 @@ export function Assistance({ person, sites, controlPhone }: { person: string; si
 }
 
 /** Book on and off. The time recorded is when it was tapped, even if it sends later. */
-export function BookOn({ person, shift }: { person: string; shift: { id: string; status: string } }) {
+export function BookOn({ person, shift, quiet }: { person: string; shift: { id: string; status: string }; quiet?: boolean }) {
   const router = useRouter();
   const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const starting = shift.status !== "on";
-  return <><button className="btn" disabled={busy || note?.bad === false} onClick={async () => {
+  async function go() {
     setBusy(true);
     await queueAction(person, starting ? "Started shift" : "Finished shift", starting ? "shift.start" : "shift.finish", { id: shift.id, at: new Date().toISOString() });
     const r = say(await flush(person), shift.id);
     setBusy(false);
-    if (r.state === "sent") router.refresh(); else { setNote({ text: r.state === "kept" ? `Time saved on this phone. ${r.why}` : r.why, bad: r.state === "refused" }); if (r.state === "refused") for (const e of await waiting(person)) if (e.problem && e.action?.input.id === shift.id) await discard(e.key!); }
-  }}>{busy ? "Saving…" : starting ? "Start shift" : "Finish shift"}</button>{note && <p className="strong" role="status">{note.text}</p>}</>;
+    if (r.state === "sent") return router.refresh();
+    setNote({ text: r.state === "kept" ? `Time saved on this phone. ${r.why}` : r.why, bad: r.state === "refused" });
+    if (r.state === "refused") for (const e of await waiting(person)) if (e.problem && e.action?.input.id === shift.id) await discard(e.key!);
+  }
+  const off = busy || note?.bad === false;
+  return <>{quiet ? <button className="btn quiet" disabled={off} onClick={go}>Finish shift</button> : <Slide key={shift.status} label={starting ? "Slide to start shift" : "Slide to finish shift"} disabled={off} onDone={go} />}{note && <p className="strong" role="status">{note.text}</p>}</>;
 }
 
 type Point = { id: string; name: string; site: string; needsCode: boolean; lastAt: string | null; lastBy: string | null };

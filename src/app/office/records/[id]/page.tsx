@@ -11,7 +11,7 @@ import { recordDetail } from "@/server/records";
 export default async function RecordPage({ params }: { params: Promise<{ id: string }> }) {
   const p = await signedIn(), { record: r, versions, evidence, moves, mayEdit } = await orNotFound(recordDetail(p, (await params).id));
   const mine = r.author_id === p.id;
-  return <><Live topics={["records"]} /><Head tint={typeDef(r.type).tint} title={r.title} code={r.reference}>{typeDef(r.type).label}{r.site_name && ` at ${r.site_name}`}. Written by {r.author_name}.</Head>
+  return <><Live topics={["records"]} /><Head title={r.title} code={r.reference}>{typeDef(r.type).label}{r.site_name && ` at ${r.site_name}`}. Written by {r.author_name}.</Head>
     <div className="page"><div className="split"><div className="stack">
       {r.sensitivity !== "standard" && <p className="note">Restricted: only people cleared for {r.sensitivity} records can read this, and each time someone does is recorded.</p>}
       <Panel title="What was recorded"><p className="pre">{r.body || "No details were given."}</p></Panel>
