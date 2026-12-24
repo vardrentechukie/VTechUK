@@ -7,7 +7,7 @@ P="${1:?usage: google.sh PROJECT_ID CLIENT_ID}"; GOOGLE_CLIENT_ID="${2:?usage: g
 g() { gcloud --project="$P" --quiet "$@"; }
 gcloud auth print-access-token >/dev/null 2>&1 || { echo "Cloud Shell is not signed in. Press Authorise when Google asks, then run this again."; exit 1; }
 api() { curl -sS -w '\n%{http_code}' "$@" -H "Authorization: Bearer $(gcloud auth print-access-token)" -H "x-goog-user-project: $P" -H "content-type: application/json"; }
-B="https://identitytoolkit.googleapis.com/admin/v2/projects/$P"
+B="https://identitytoolkit.googleapis.com/v2/projects/$P"
 # Signing in this way never uses the client's password, so a placeholder is stored where Google expects one.
 D="{\"enabled\":true,\"clientId\":\"$GOOGLE_CLIENT_ID\",\"clientSecret\":\"not-used\"}"
 TENANTS="$(api "$B/tenants?pageSize=1000" | sed '$d' | python3 -c 'import json,sys; print("\n".join(t["name"].split("/")[-1] for t in json.load(sys.stdin).get("tenants",[])))')"

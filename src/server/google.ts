@@ -18,7 +18,7 @@ export const setting = (name: string) => { const v = process.env[name]?.trim(); 
 export async function allowGoogle(tenantId: string): Promise<void> {
   const clientId = setting("GOOGLE_CLIENT_ID");
   if (!clientId || process.env.FIREBASE_AUTH_EMULATOR_HOST) return;
-  const r = await fetch(`https://identitytoolkit.googleapis.com/admin/v2/projects/${process.env.GCP_PROJECT_ID}/tenants/${tenantId}/defaultSupportedIdpConfigs?idpId=google.com`, { method: "POST", signal: AbortSignal.timeout(15_000),
+  const r = await fetch(`https://identitytoolkit.googleapis.com/v2/projects/${process.env.GCP_PROJECT_ID}/tenants/${tenantId}/defaultSupportedIdpConfigs?idpId=google.com`, { method: "POST", signal: AbortSignal.timeout(15_000),
     headers: { authorization: `Bearer ${await serviceToken()}`, "content-type": "application/json" }, body: JSON.stringify({ enabled: true, clientId, clientSecret: "not-used" }) });
   // 409: it is already on.
   if (!r.ok && r.status !== 409) throw new Error(`Google sign-in could not be switched on: ${r.status}`);
