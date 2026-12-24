@@ -60,8 +60,11 @@ g run jobs execute vtechuk-migrate --region="$R" --update-env-vars="FIRST_PLATFO
 infra/schedule.sh "$P"
 TOKEN="$(gcloud auth print-access-token)"
 FOUND="$(identity -X POST "https://identitytoolkit.googleapis.com/v1/projects/$P/accounts:lookup" -d "{\"email\":[\"$FIRST_PLATFORM_ADMIN\"]}")"
-grep -q localId <<<"$FOUND" || identity -X POST "https://identitytoolkit.googleapis.com/v1/projects/$P/accounts" -d "{\"email\":\"$FIRST_PLATFORM_ADMIN\"}" >/dev/null
-identity -X POST "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode" -d "{\"requestType\":\"PASSWORD_RESET\",\"email\":\"$FIRST_PLATFORM_ADMIN\",\"targetProjectId\":\"$P\"}" >/dev/null
+if ! grep -q localId <<<"$FOUND"; then
+  identity -X POST "https://identitytoolkit.googleapis.com/v1/projects/$P/accounts" -d "{\"email\":\"$FIRST_PLATFORM_ADMIN\"}" >/dev/null
+  identity -X POST "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode" -d "{\"requestType\":\"PASSWORD_RESET\",\"email\":\"$FIRST_PLATFORM_ADMIN\",\"targetProjectId\":\"$P\"}" >/dev/null
+  MAILED=1
+fi
 
 echo; echo "Checking"
 for u in "$PUBLIC_URL" "$PLATFORM_URL"; do
@@ -69,5 +72,5 @@ for u in "$PUBLIC_URL" "$PLATFORM_URL"; do
   case "$code" in 200) echo "$u is working" ;; 403) echo "$u is refusing visitors. Your organisation's policy probably stops public websites. Nothing else is wrong." ;; *) echo "$u answered $code" ;; esac
 done
 echo "Vardren:  $PUBLIC_URL"; echo "Platform: $PLATFORM_URL"
-echo "Google has emailed $FIRST_PLATFORM_ADMIN a link to choose a password for the platform console."
+[ -z "${MAILED:-}" ] || echo "Google has emailed $FIRST_PLATFORM_ADMIN a link to choose a password for the platform console."
 [ "$(g secrets versions access latest --secret=vtechuk-resend-key)" != not-set ] || echo "Email is not set up: add your Resend key as a new version of the secret vtechuk-resend-key, then run this again with EMAIL_FROM set."

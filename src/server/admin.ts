@@ -142,9 +142,12 @@ export const platformActions = {
   "org.create": { schema: z.object({ legalName: z.string().trim().min(3).max(160), slug: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{1,40}$/, "Use lower-case letters, numbers and dashes"), adminName: z.string().trim().min(2).max(120), adminEmail: email, /** Most guarding posts cannot be left empty, so this starts on. */ permanentPresence: z.boolean().default(true) }),
     run: async (a: PlatformAdmin, i: { permanentPresence: boolean; legalName: string; slug: string; adminName: string; adminEmail: string }) => {
       recent(a);
-      if ((await platformPool().query("select 1 from organisations where slug = $1", [i.slug])).rowCount) throw new HttpError(409, "That organisation code is taken");
-      const tenant = await createTenant(i.legalName);
-      const id = (await platformPool().query("insert into organisations (legal_name, slug, identity_tenant_id) values ($1, $2, $3) returning id", [i.legalName, i.slug, tenant])).rows[0].id as string;
+      // If an earlier try stopped part way, the organisation is there with nobody in it. The same code finishes it. Anyone at all in it means it is taken.
+      const half = (await platformPool().query("select id, identity_tenant_id from organisations where slug = $1", [i.slug])).rows[0] as { id: string; identity_tenant_id: string | null } | undefined;
+      if (half && (await withTenant(half.id, async (db) => (await db.query("select 1 from people limit 1")).rowCount))) throw new HttpError(409, "That organisation code is taken");
+      const tenant = half ? half.identity_tenant_id : await createTenant(i.legalName);
+      const id = half?.id ?? (await platformPool().query("insert into organisations (legal_name, slug, identity_tenant_id) values ($1, $2, $3) returning id", [i.legalName, i.slug, tenant])).rows[0].id as string;
+      if (half) await platformPool().query("update organisations set legal_name = $2 where id = $1", [id, i.legalName]);
       const account = await createAccount(tenant, i.adminEmail, i.adminName);
       await withTenant(id, async (db) => {
         await db.query("update organisations set settings = settings || jsonb_build_object('permanentPresence', $2::boolean) where id = $1", [id, i.permanentPresence]);

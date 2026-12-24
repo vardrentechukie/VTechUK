@@ -68,6 +68,11 @@ curl -sS --fail-with-body -X PATCH "https://identitytoolkit.googleapis.com/admin
   -d '{"multiTenant":{"allowTenants":true},"client":{"permissions":{"disabledUserSignup":true,"disabledUserDeletion":true}},"signIn":{"email":{"enabled":true,"passwordRequired":true}},"mfa":{"state":"ENABLED","providerConfigs":[{"state":"ENABLED","totpProviderConfig":{"adjacentIntervals":1}}]}}' >/dev/null \
   || { echo "Switch on Identity Platform in the console for $P, then run this again."; exit 1; }
 
+# Google only puts links to these addresses in its emails. Without them nobody can be invited and no organisation can be added.
+config() { curl -sS --fail-with-body "$@" "https://identitytoolkit.googleapis.com/admin/v2/projects/$P/config${Q:-}" -H "Authorization: Bearer $(gcloud auth print-access-token)" -H "x-goog-user-project: $P" -H "content-type: application/json"; }
+DOMAINS="$(config | python3 -c 'import json,sys,urllib.parse as u; d=json.load(sys.stdin).get("authorizedDomains",[]); print(json.dumps({"authorizedDomains":sorted(set(d)|{u.urlparse(x).hostname for x in sys.argv[1:] if x})}))' "$PUBLIC_URL" "${PLATFORM_URL:-}")"
+Q="?updateMask=authorizedDomains" config -X PATCH -d "$DOMAINS" >/dev/null
+
 echo
 echo "Ready.${FIRST_PLATFORM_ADMIN:+ First platform administrator: $FIRST_PLATFORM_ADMIN (see infra/README.md, step 4).}"
 [ -z "$missing" ] || echo "Still to add, then run this again:$missing"
