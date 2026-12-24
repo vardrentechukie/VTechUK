@@ -19,6 +19,7 @@ export function SignIn({ config, dev, platform, next }: { config: PublicConfig; 
   const [org, setOrg] = useState("");
   /** Known from last time, so it is shown, not asked for. */
   const [known, setKnown] = useState(false);
+  const [shown, setShown] = useState(false);
   useEffect(() => { const t = setTimeout(() => { const typed = (document.getElementById("org") as HTMLInputElement | null)?.value, last = localStorage.getItem("vardren.org") ?? ""; if (typed) setOrg(typed); else if (last) { setOrg(last); setKnown(true); } }, 0); return () => clearTimeout(t); }, []);
 
   async function firebase() {
@@ -104,11 +105,11 @@ export function SignIn({ config, dev, platform, next }: { config: PublicConfig; 
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={step.qr} alt="QR code for your authenticator app" width={200} height={200} /><details><summary>Cannot scan it?</summary><p className="mono" style={{ overflowWrap: "anywhere" }}>{step.secret.secretKey}</p></details></> : <p>Open your authenticator app and enter the code for Vardren.</p>}
     <div className="field"><label htmlFor="code">Six-digit code</label><input id="code" name="code" className="input mono" inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9 ]{6,7}" autoFocus /></div>{message}<button className="btn" disabled={busy}>{busy ? "Checking…" : "Continue"}</button></form>;
-  return <form className="form" onSubmit={details}><h1>{platform ? "Platform console" : "Sign in"}</h1>{dev && <p className="note">Development sign-in: no password is checked.</p>}
+  return <form className="form" onSubmit={details}><div><h1>{platform ? "Platform console" : "Sign in to Vardren"}</h1><p className="muted">{platform ? "For Vardren staff." : "Use the account your company set up for you."}</p></div>{dev && <p className="note">Development sign-in: no password is checked.</p>}
     {!platform && known && <p className="known"><span>Organisation <strong>{org}</strong></span><button type="button" className="link" onClick={() => { setKnown(false); setOrg(""); setTimeout(() => document.getElementById("org")?.focus(), 0); }}>Change</button></p>}
     {!platform && !known && <div className="field"><label htmlFor="org">Organisation code</label><input id="org" name="org" className="input" required value={org} onChange={(e) => setOrg(e.target.value)} autoCapitalize="none" autoComplete="organization" spellCheck={false} aria-describedby="org-h" /><span id="org-h" className="hint">It is in your invitation email.</span></div>}
     {!dev && config.googleClientId && <GoogleButton clientId={config.googleClientId} onCredential={google} />}
     <div className="field"><label htmlFor="email">Work email</label><input id="email" name="email" type="email" className="input" autoComplete="username" required /></div>
-    {!dev && <div className="field"><label htmlFor="password">Password</label><input id="password" name="password" type="password" className="input" autoComplete="current-password" required /></div>}
-    {message}<button className="btn" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>{!dev && <button type="button" className="link" style={{ justifySelf: "start" }} onClick={forgot}>I have forgotten my password</button>}</form>;
+    {!dev && <div className="field"><span className="over"><label htmlFor="password">Password</label><button type="button" className="link" onClick={forgot}>Forgotten it?</button></span><span className="secret"><input id="password" name="password" type={shown ? "text" : "password"} className="input" autoComplete="current-password" autoCapitalize="none" spellCheck={false} required /><button type="button" onClick={() => setShown(!shown)} aria-label={shown ? "Hide password" : "Show password"}>{shown ? "Hide" : "Show"}</button></span></div>}
+    {message}<button className="btn" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button></form>;
 }
