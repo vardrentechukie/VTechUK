@@ -33,7 +33,7 @@ The rest of this section is the same work step by step.
    - `gcloud run jobs execute vtechuk-migrate --region europe-west2 --update-env-vars FIRST_PLATFORM_ADMIN=you@… --wait`
    - add the same email as a user in Identity Platform (outside any tenant) and use the password reset link it can send you, which also verifies the address.
 5. **Schedule the jobs**: `infra/schedule.sh vardren-tech-uk-518501`. Until this is done, missed lone-worker check-ins are not raised.
-6. **Your own addresses** (optional): `infra/domain.sh vardren-tech-uk-518501 app.… platform.…`, then deploy again with `_BEHIND_LB=1,_INGRESS=internal-and-cloud-load-balancing`.
+6. **Your own addresses** (optional): `infra/domain.sh vardren-tech-uk-518501 app.… platform.…`, point both names at the address it prints, and once they open run `infra/go-live.sh` again.
 7. **Create the first organisation** in the platform console. Its administrator is emailed an invitation.
 
 ## Before real people rely on it

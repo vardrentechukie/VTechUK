@@ -24,6 +24,14 @@ if [ "$MODE" != create ]; then echo; echo "Nothing was changed."; exit 0; fi
 
 case "${SIZE:?set SIZE=starter or SIZE=full}" in starter) export DB_TIER=db-g1-small DB_AVAILABILITY=ZONAL ;; full) export DB_TIER=db-custom-2-7680 DB_AVAILABILITY=REGIONAL ;; *) echo "SIZE is starter or full"; exit 1 ;; esac
 [ "$BILLING" != False ] || { echo "Link a billing account to $P first."; exit 1; }
+# Your own addresses, once infra/domain.sh has been run and both really answer. Until then the Google addresses stay in use.
+BEHIND_LB=0; INGRESS=all; WAITING=""
+if NAMES="$(g secrets versions access latest --secret=vtechuk-domains 2>/dev/null)" && [ -n "$NAMES" ]; then
+  read -r A B <<<"$NAMES"
+  if curl -fsS -m 20 -o /dev/null "https://$A/api/health" 2>/dev/null && curl -fsS -m 20 -o /dev/null "https://$B/api/health" 2>/dev/null; then
+    PUBLIC_URL="https://$A"; PLATFORM_URL="https://$B"; BEHIND_LB=1; INGRESS=internal-and-cloud-load-balancing
+  else WAITING=1; fi
+fi
 export PUBLIC_URL="${PUBLIC_URL:-https://vtechuk-$NUMBER.$R.run.app}" PLATFORM_URL="${PLATFORM_URL:-https://vtechuk-platform-$NUMBER.$R.run.app}" FIRST_PLATFORM_ADMIN="${FIRST_PLATFORM_ADMIN:-$ME}"
 infra/setup.sh "$P"
 
@@ -57,7 +65,7 @@ if [ "$KEY" = none ]; then
   [ -n "$(find_key)" ] || g services api-keys create --display-name=vtechuk-web --api-target=service=identitytoolkit.googleapis.com --api-target=service=securetoken.googleapis.com >/dev/null
   KEY="$(g services api-keys get-key-string "$(find_key)" --format='value(keyString)')"
 fi
-g builds submit --config=cloudbuild.yaml --substitutions="_REGION=$R,_PUBLIC_URL=$PUBLIC_URL,_PLATFORM_URL=$PLATFORM_URL,_FIREBASE_WEB_API_KEY=$KEY,_FIREBASE_AUTH_DOMAIN=$DOMAIN,_MAIL_FROM=$(recall vtechuk-mail-from),_GOOGLE_CLIENT_ID=$(recall vtechuk-google-client-id),_VAPID_PUBLIC_KEY=$(g secrets versions access latest --secret=vtechuk-vapid-public)"
+g builds submit --config=cloudbuild.yaml --substitutions="_REGION=$R,_BEHIND_LB=$BEHIND_LB,_INGRESS=$INGRESS,_PUBLIC_URL=$PUBLIC_URL,_PLATFORM_URL=$PLATFORM_URL,_FIREBASE_WEB_API_KEY=$KEY,_FIREBASE_AUTH_DOMAIN=$DOMAIN,_MAIL_FROM=$(recall vtechuk-mail-from),_GOOGLE_CLIENT_ID=$(recall vtechuk-google-client-id),_VAPID_PUBLIC_KEY=$(g secrets versions access latest --secret=vtechuk-vapid-public)"
 
 echo "9. First platform administrator and the scheduled jobs"
 g run jobs execute vtechuk-migrate --region="$R" --update-env-vars="FIRST_PLATFORM_ADMIN=$FIRST_PLATFORM_ADMIN" --wait
@@ -79,3 +87,4 @@ echo "Vardren:  $PUBLIC_URL"; echo "Platform: $PLATFORM_URL"
 [ -z "${MAILED:-}" ] || echo "Google has emailed $FIRST_PLATFORM_ADMIN a link to choose a password for the platform console."
 [ "$(recall vtechuk-mail-from)" != none ] || echo "Email is not set up yet: run infra/email.sh."
 [ "$(recall vtechuk-google-client-id)" != none ] || echo "Google sign-in is not set up yet: run infra/google.sh."
+[ -z "$WAITING" ] || echo "$A and $B do not answer yet, so the Google addresses are in use. Point both at $(g compute addresses describe vtechuk-ip --global --format='value(address)'), wait until https://$A opens, then run this again."

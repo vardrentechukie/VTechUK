@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 P="${1:?usage: google.sh PROJECT_ID CLIENT_ID}"; GOOGLE_CLIENT_ID="${2:?usage: google.sh PROJECT_ID CLIENT_ID}"; R="${REGION:-europe-west2}"
 g() { gcloud --project="$P" --quiet "$@"; }
+gcloud auth print-access-token >/dev/null 2>&1 || { echo "Cloud Shell is not signed in. Press Authorise when Google asks, then run this again."; exit 1; }
 api() { curl -sS -w '\n%{http_code}' "$@" -H "Authorization: Bearer $(gcloud auth print-access-token)" -H "x-goog-user-project: $P" -H "content-type: application/json"; }
 B="https://identitytoolkit.googleapis.com/admin/v2/projects/$P"
 # Signing in this way never uses the client's password, so a placeholder is stored where Google expects one.
