@@ -37,8 +37,10 @@ if ! have vtechuk-vapid-private || ! have vtechuk-vapid-public; then
   have vtechuk-vapid-public && g secrets delete vtechuk-vapid-public
   keep vtechuk-vapid-public "${KEYS% *}"; keep vtechuk-vapid-private "${KEYS#* }"; unset KEYS
 fi
-for s in vtechuk-vapid-private; do g secrets add-iam-policy-binding $s --member="serviceAccount:vtechuk-web@$P.iam.gserviceaccount.com" --role=roles/secretmanager.secretAccessor >/dev/null; done
-# Two settings that are not secret, kept here so that later deployments remember them. infra/google.sh sets both.
+# Without a real key nothing can be emailed, but Vardren still runs. infra/email.sh sets the real one.
+have vtechuk-resend-key || keep vtechuk-resend-key not-set
+for s in vtechuk-vapid-private vtechuk-resend-key; do g secrets add-iam-policy-binding $s --member="serviceAccount:vtechuk-web@$P.iam.gserviceaccount.com" --role=roles/secretmanager.secretAccessor >/dev/null; done
+# Two settings that are not secret, kept here so that later deployments remember them. Set by infra/email.sh and infra/google.sh.
 remember() { [ -z "$2" ] || { have "$1" || g secrets create "$1" --replication-policy=user-managed --locations="$R" >/dev/null; printf '%s' "$2" | g secrets versions add "$1" --data-file=- >/dev/null; }; }
 recall() { if have "$1"; then g secrets versions access latest --secret="$1"; else printf none; fi; }
 remember vtechuk-mail-from "${MAIL_FROM:-}"; remember vtechuk-google-client-id "${GOOGLE_CLIENT_ID:-}"
@@ -75,4 +77,5 @@ for u in "$PUBLIC_URL" "$PLATFORM_URL"; do
 done
 echo "Vardren:  $PUBLIC_URL"; echo "Platform: $PLATFORM_URL"
 [ -z "${MAILED:-}" ] || echo "Google has emailed $FIRST_PLATFORM_ADMIN a link to choose a password for the platform console."
-[ "$(recall vtechuk-mail-from)" != none ] || echo "Email and Google sign-in are not set up yet: see infra/google.sh."
+[ "$(recall vtechuk-mail-from)" != none ] || echo "Email is not set up yet: run infra/email.sh."
+[ "$(recall vtechuk-google-client-id)" != none ] || echo "Google sign-in is not set up yet: run infra/google.sh."
