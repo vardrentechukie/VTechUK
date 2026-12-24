@@ -1,14 +1,12 @@
 import "server-only";
 import { sendNotification } from "web-push";
 import { withTenant } from "./db";
+import { sendMail } from "./mail";
 
 async function deliver(channel: string, payload: Record<string, string>): Promise<"sent" | "gone"> {
   const base = process.env.PUBLIC_URL ?? "";
   if (channel === "email") {
-    if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) throw new Error("email is not configured");
-    const response = await fetch("https://api.resend.com/emails", { method: "POST", signal: AbortSignal.timeout(15_000), headers: { authorization: `Bearer ${process.env.RESEND_API_KEY}`, "content-type": "application/json" },
-      body: JSON.stringify({ from: process.env.EMAIL_FROM, to: payload.to, subject: payload.subject, text: `${payload.text}\n\n${payload.link ?? base + payload.href}\n` }) });
-    if (!response.ok) throw new Error(`email provider answered ${response.status}`);
+    await sendMail(payload.to, payload.subject, `${payload.text}\n\n${payload.link ?? base + payload.href}\n`);
     return "sent";
   }
   if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY || !process.env.VAPID_SUBJECT) throw new Error("push is not configured");

@@ -27,7 +27,7 @@ case "${SIZE:?set SIZE=starter or SIZE=full}" in starter) export DB_TIER=db-g1-s
 export PUBLIC_URL="${PUBLIC_URL:-https://vtechuk-$NUMBER.$R.run.app}" PLATFORM_URL="${PLATFORM_URL:-https://vtechuk-platform-$NUMBER.$R.run.app}" FIRST_PLATFORM_ADMIN="${FIRST_PLATFORM_ADMIN:-$ME}"
 infra/setup.sh "$P"
 
-echo "7. Phone alert keys and the email key"
+echo "7. Phone alert keys, the sending mailbox and Google sign-in"
 have() { g secrets describe "$1" >/dev/null 2>&1; }
 keep() { printf '%s' "$2" | g secrets create "$1" --data-file=- --replication-policy=user-managed --locations="$R" >/dev/null; }
 if ! have vtechuk-vapid-private || ! have vtechuk-vapid-public; then
@@ -37,9 +37,11 @@ if ! have vtechuk-vapid-private || ! have vtechuk-vapid-public; then
   have vtechuk-vapid-public && g secrets delete vtechuk-vapid-public
   keep vtechuk-vapid-public "${KEYS% *}"; keep vtechuk-vapid-private "${KEYS#* }"; unset KEYS
 fi
-# Without a real key nothing can be emailed: no invitations, no share codes, no missed check-in emails. Vardren still runs.
-have vtechuk-resend-key || { keep vtechuk-resend-key not-set; }
-for s in vtechuk-vapid-private vtechuk-resend-key; do g secrets add-iam-policy-binding $s --member="serviceAccount:vtechuk-web@$P.iam.gserviceaccount.com" --role=roles/secretmanager.secretAccessor >/dev/null; done
+for s in vtechuk-vapid-private; do g secrets add-iam-policy-binding $s --member="serviceAccount:vtechuk-web@$P.iam.gserviceaccount.com" --role=roles/secretmanager.secretAccessor >/dev/null; done
+# Two settings that are not secret, kept here so that later deployments remember them. infra/google.sh sets both.
+remember() { [ -z "$2" ] || { have "$1" || g secrets create "$1" --replication-policy=user-managed --locations="$R" >/dev/null; printf '%s' "$2" | g secrets versions add "$1" --data-file=- >/dev/null; }; }
+recall() { if have "$1"; then g secrets versions access latest --secret="$1"; else printf none; fi; }
+remember vtechuk-mail-from "${MAIL_FROM:-}"; remember vtechuk-google-client-id "${GOOGLE_CLIENT_ID:-}"
 
 echo "8. Build and deploy. About ten minutes."
 TOKEN="$(gcloud auth print-access-token)"
@@ -53,7 +55,7 @@ if [ "$KEY" = none ]; then
   [ -n "$(find_key)" ] || g services api-keys create --display-name=vtechuk-web --api-target=service=identitytoolkit.googleapis.com --api-target=service=securetoken.googleapis.com >/dev/null
   KEY="$(g services api-keys get-key-string "$(find_key)" --format='value(keyString)')"
 fi
-g builds submit --config=cloudbuild.yaml --substitutions="_REGION=$R,_PUBLIC_URL=$PUBLIC_URL,_PLATFORM_URL=$PLATFORM_URL,_FIREBASE_WEB_API_KEY=$KEY,_FIREBASE_AUTH_DOMAIN=$DOMAIN,_EMAIL_FROM=${EMAIL_FROM:-Vardren <not-set@example.com>},_VAPID_PUBLIC_KEY=$(g secrets versions access latest --secret=vtechuk-vapid-public)"
+g builds submit --config=cloudbuild.yaml --substitutions="_REGION=$R,_PUBLIC_URL=$PUBLIC_URL,_PLATFORM_URL=$PLATFORM_URL,_FIREBASE_WEB_API_KEY=$KEY,_FIREBASE_AUTH_DOMAIN=$DOMAIN,_MAIL_FROM=$(recall vtechuk-mail-from),_GOOGLE_CLIENT_ID=$(recall vtechuk-google-client-id),_VAPID_PUBLIC_KEY=$(g secrets versions access latest --secret=vtechuk-vapid-public)"
 
 echo "9. First platform administrator and the scheduled jobs"
 g run jobs execute vtechuk-migrate --region="$R" --update-env-vars="FIRST_PLATFORM_ADMIN=$FIRST_PLATFORM_ADMIN" --wait
@@ -73,4 +75,4 @@ for u in "$PUBLIC_URL" "$PLATFORM_URL"; do
 done
 echo "Vardren:  $PUBLIC_URL"; echo "Platform: $PLATFORM_URL"
 [ -z "${MAILED:-}" ] || echo "Google has emailed $FIRST_PLATFORM_ADMIN a link to choose a password for the platform console."
-[ "$(g secrets versions access latest --secret=vtechuk-resend-key)" != not-set ] || echo "Email is not set up: add your Resend key as a new version of the secret vtechuk-resend-key, then run this again with EMAIL_FROM set."
+[ "$(recall vtechuk-mail-from)" != none ] || echo "Email and Google sign-in are not set up yet: see infra/google.sh."

@@ -48,6 +48,18 @@ await step("a refused entry is kept on the phone with the reason", async () => {
 });
 await step("signing out removes the saved pages", async () => { await m.p.goto("/field/me"); await m.p.click("text=Sign out"); await m.p.waitForURL("**/login"); await m.p.waitForTimeout(500); assert.deepEqual(await m.p.evaluate(async () => (await caches.keys()).filter((k) => k.includes("pages"))), []); });
 await step("messages appear for the other person without reloading", async () => { const a = await signIn("ewa@harbour.example", phone); await a.p.goto("/field/messages"); await a.p.click("text=Eastgate Dock"); await dean.p.goto("/office/messages"); await dean.p.click("nav >> text=Eastgate Dock"); await a.p.waitForSelector("[role=log]"); await dean.p.waitForSelector("[role=log]"); await dean.p.waitForTimeout(1500); await a.p.fill("textarea", "Fence walk done"); await a.p.click("text=Send"); await dean.p.waitForSelector("text=Fence walk done", { timeout: 8000 }); });
+if (process.env.GOOGLE_CLIENT_ID) await step("Google sign-in: only people already invited, and only into their own organisation", async () => {
+  // Google's button is replaced by one that answers at once. The emulator reads the answer as Identity Platform would.
+  const enter = async (email, org = "harbour") => {
+    const c = await browser.newContext({ viewport: phone, baseURL: base }), p = await c.newPage();
+    await p.route("https://accounts.google.com/gsi/client", (r) => r.fulfill({ contentType: "text/javascript", body: `window.google={accounts:{id:{initialize(o){this.cb=o.callback},renderButton(at){const b=document.createElement("button");b.type="button";b.textContent="Google stand-in";b.onclick=()=>this.cb({credential:${JSON.stringify(JSON.stringify({ sub: `g-${email}`, email, email_verified: true, iss: "", aud: "", exp: 0, iat: 0 }))}});at.append(b)}}}}` }));
+    await p.goto("/login"); if (org) await p.fill("#org", org); await p.click("text=Google stand-in"); return { c, p };
+  };
+  const none = await enter("ewa@harbour.example", ""); await none.p.waitForSelector("text=Enter your organisation code first"); await none.c.close();
+  const stranger = await enter("stranger@gmail.example"); await stranger.p.waitForSelector(".note.bad"); assert.match(stranger.p.url(), /login/); await stranger.c.close();
+  const wrong = await enter("ewa@harbour.example", "northfield"); await wrong.p.waitForSelector(".note.bad"); assert.match(wrong.p.url(), /login/); await wrong.c.close();
+  const ewa = await enter("ewa@harbour.example"); await ewa.p.waitForURL(/field/, { timeout: 15000 }); await ewa.p.waitForSelector("text=Hi Ewa"); await ewa.c.close();
+});
 await step("covering part of a picture: nothing can be marked before it has loaded, and the copy really is black there", async () => {
   const { p, c } = await signIn("priya@harbour.example", { width: 1360, height: 900 }), inc = (await n("select id from records where title like 'Refrigerated%'")).id;
   const png = Buffer.from(await p.evaluate(async () => { const k = document.createElement("canvas"); k.width = 400; k.height = 240; const g = k.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, 400, 240); return Array.from(new Uint8Array(await (await new Promise((d) => k.toBlob(d, "image/png"))).arrayBuffer())); }));

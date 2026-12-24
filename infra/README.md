@@ -28,7 +28,7 @@ The rest of this section is the same work step by step.
 
 1. **Create a project** with billing. In the console, switch on **Identity Platform** and note the web API key and auth domain.
 2. **Run** `FIRST_PLATFORM_ADMIN=you@… PUBLIC_URL=https://… infra/setup.sh vardren-tech-uk-518501` as an owner. It is safe to run again. Evidence files are kept for 7 years and cannot be deleted sooner.
-3. **Add two secrets**, then run step 2 again: `vtechuk-resend-key` (your email provider key) and `vtechuk-vapid-private` (from `npx web-push generate-vapid-keys`).
+3. **Email and Google sign-in**: `MAIL_FROM=alerts@yourdomain GOOGLE_CLIENT_ID=… infra/google.sh PROJECT_ID`. The script says what to approve in the Google Workspace admin console. Vardren sends as that one mailbox and cannot read it.
 4. **Deploy** with `gcloud builds submit --config cloudbuild.yaml --project vardren-tech-uk-518501 --substitutions=_PUBLIC_URL=…,…`. It runs the checks, applies migrations, and deploys both services. Then make yourself the first platform administrator:
    - `gcloud run jobs execute vtechuk-migrate --region europe-west2 --update-env-vars FIRST_PLATFORM_ADMIN=you@… --wait`
    - add the same email as a user in Identity Platform (outside any tenant) and use the password reset link it can send you, which also verifies the address.

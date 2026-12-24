@@ -2,6 +2,7 @@ import "server-only";
 import { getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { HttpError } from "./errors";
+import { allowGoogle } from "./google";
 
 /** Development sign-in exists only outside production builds, and only when switched on. */
 export const devMode = () => process.env.AUTH_MODE === "dev" && process.env.NODE_ENV !== "production";
@@ -80,5 +81,6 @@ export async function createTenant(name: string): Promise<string | null> {
     emailSignInConfig: { enabled: true, passwordRequired: true },
     multiFactorConfig: { state: "ENABLED", providerConfigs: [{ state: "ENABLED", totpProviderConfig: { adjacentIntervals: 1 } }] },
   });
+  await allowGoogle(tenant.tenantId);
   return tenant.tenantId;
 }

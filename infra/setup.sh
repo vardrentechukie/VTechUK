@@ -11,11 +11,11 @@ sa() { echo "$1@$P.iam.gserviceaccount.com"; }
 again() { local i; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do "$@" >/dev/null && return; sleep 15; done; return 1; }
 echo "1. Services"
 g services enable run.googleapis.com sqladmin.googleapis.com secretmanager.googleapis.com artifactregistry.googleapis.com cloudbuild.googleapis.com \
-  cloudscheduler.googleapis.com identitytoolkit.googleapis.com storage.googleapis.com iamcredentials.googleapis.com aiplatform.googleapis.com compute.googleapis.com
+  cloudscheduler.googleapis.com identitytoolkit.googleapis.com storage.googleapis.com iamcredentials.googleapis.com aiplatform.googleapis.com gmail.googleapis.com compute.googleapis.com
 g artifacts repositories describe vtechuk --location="$R" >/dev/null 2>&1 || again g artifacts repositories create vtechuk --repository-format=docker --location="$R"
 
 echo "2. Service identities, each with only what it needs. No keys are created."
-for name in vtechuk-web vtechuk-platform vtechuk-migrate vtechuk-deploy; do g iam service-accounts describe "$(sa $name)" >/dev/null 2>&1 || g iam service-accounts create "$name"; done
+for name in vtechuk-web vtechuk-platform vtechuk-migrate vtechuk-deploy vtechuk-mail; do g iam service-accounts describe "$(sa $name)" >/dev/null 2>&1 || g iam service-accounts create "$name"; done
 role() { again g projects add-iam-policy-binding "$P" --member="serviceAccount:$(sa "$1")" --role="$2" --condition=None; }
 for name in vtechuk-web vtechuk-platform vtechuk-migrate; do role $name roles/cloudsql.client; role $name roles/logging.logWriter; done
 role vtechuk-web roles/firebaseauth.admin; role vtechuk-platform roles/identitytoolkit.admin; role vtechuk-web roles/aiplatform.user
@@ -23,6 +23,9 @@ for r in roles/run.admin roles/artifactregistry.writer roles/logging.logWriter r
 for name in vtechuk-web vtechuk-platform vtechuk-migrate; do again g iam service-accounts add-iam-policy-binding "$(sa $name)" --member="serviceAccount:$(sa vtechuk-deploy)" --role=roles/iam.serviceAccountUser; done
 # Lets the web service sign upload addresses as itself, without a key.
 again g iam service-accounts add-iam-policy-binding "$(sa vtechuk-web)" --member="serviceAccount:$(sa vtechuk-web)" --role=roles/iam.serviceAccountTokenCreator
+
+# The mail identity can do nothing in this project. Only the web service may use it, and only to send. See infra/google.sh.
+again g iam service-accounts add-iam-policy-binding "$(sa vtechuk-mail)" --member="serviceAccount:$(sa vtechuk-web)" --role=roles/iam.serviceAccountTokenCreator
 
 echo "3. Database, with backups and point-in-time recovery (about 15 minutes the first time). It has an address, but refuses anything that is not Google's authenticated connector."
 g sql instances describe vtechuk-db >/dev/null 2>&1 || g sql instances create vtechuk-db --database-version=POSTGRES_16 --edition=ENTERPRISE --region="$R" --tier="${DB_TIER:-db-custom-2-7680}" \
@@ -43,7 +46,7 @@ keep vtechuk-owner-url "$(url postgres "$(read_secret vtechuk-owner-password)")"
 allow() { g secrets add-iam-policy-binding "$2" --member="serviceAccount:$(sa "$1")" --role=roles/secretmanager.secretAccessor >/dev/null; }
 allow vtechuk-web vtechuk-app-url; allow vtechuk-web vtechuk-cron-secret; allow vtechuk-platform vtechuk-app-url; allow vtechuk-platform vtechuk-platform-url
 for s in vtechuk-owner-url vtechuk-app-password vtechuk-platform-password; do allow vtechuk-migrate $s; done
-missing=""; for s in vtechuk-resend-key vtechuk-vapid-private; do if have $s; then allow vtechuk-web $s; else missing="$missing $s"; fi; done
+missing=""; for s in vtechuk-vapid-private; do if have $s; then allow vtechuk-web $s; else missing="$missing $s"; fi; done
 
 echo "5. Files. The service can add and read, never delete or replace."
 for b in intake evidence documents; do

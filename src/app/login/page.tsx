@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { brand } from "@/config/brand";
 import { devMode } from "@/server/identity";
+import { setting } from "@/server/google";
+import { Clock } from "./clock";
 import { SignIn } from "./sign-in";
 
 export const metadata: Metadata = { title: "Sign in" };
@@ -9,9 +11,12 @@ export const dynamic = "force-dynamic";
 export default async function Login({ searchParams }: { searchParams: Promise<{ next?: string; platform?: string }> }) {
   const q = await searchParams;
   const surface = process.env.SURFACE ?? "company";
-  return <main className="doorway"><div className="hello">
-    <h1>{brand.tagline}</h1><p>{brand.positioning}</p></div>
-    <div className="in"><div>
+  const platform = surface === "platform" || (surface === "all" && !!q.platform);
+  return <main className={`gate ${platform ? "night" : ""}`}>
+    <div className="post"><Clock /></div>
+    <div className="sheet">
+      {/* On white, because part of the wordmark is the same yellow as the page. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src={brand.assets.wordmark} alt={brand.name} /><SignIn dev={devMode()} platform={surface === "platform" || (surface === "all" && !!q.platform)} next={q.next ?? ""} config={{ apiKey: process.env.FIREBASE_WEB_API_KEY ?? "", authDomain: process.env.FIREBASE_AUTH_DOMAIN ?? "", projectId: process.env.GCP_PROJECT_ID ?? "", emulator: process.env.FIREBASE_AUTH_EMULATOR_HOST ?? "" }} /></div></div></main>;
+      <img className="mark" src={brand.assets.wordmark} alt={brand.name} width={150} /><SignIn dev={devMode()} platform={platform} next={q.next ?? ""} config={{ apiKey: process.env.FIREBASE_WEB_API_KEY ?? "", authDomain: process.env.FIREBASE_AUTH_DOMAIN ?? "", projectId: process.env.GCP_PROJECT_ID ?? "", emulator: process.env.FIREBASE_AUTH_EMULATOR_HOST ?? "", googleClientId: setting("GOOGLE_CLIENT_ID") ?? "" }} />
+      {!platform && <p className="help">In danger now? <a href="tel:999">Call 999</a>. Do not wait to sign in.</p>}</div></main>;
 }

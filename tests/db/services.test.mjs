@@ -33,9 +33,15 @@ test("Theo's lookups return what the person can see, and nothing medical", { ski
 });
 test("email: sent once, retried after a failure, carries no details, and is cleared once sent", { skip }, async () => {
   const { runJob } = await import("../../src/server/jobs.ts");
-  Object.assign(process.env, { RESEND_API_KEY: "test", EMAIL_FROM: "Vardren <x@example.com>", PUBLIC_URL: "https://example.test" });
+  Object.assign(process.env, { MAIL_FROM: "alerts@example.com", MAIL_IDENTITY: "mail@example.iam.gserviceaccount.com", PUBLIC_URL: "https://example.test" });
   const real = globalThis.fetch, sent = []; let answer = 500;
-  globalThis.fetch = async (_url, init) => { const mail = JSON.parse(init.body); if (mail.to.endsWith("@harbour.example")) sent.push(mail); return new Response("{}", { status: answer }); };
+  globalThis.fetch = async (url, init) => {
+    const reply = (x) => new Response(JSON.stringify(x), { status: 200 });
+    if (String(url).includes("metadata.google")) return reply({ access_token: "own", expires_in: 3600 });
+    if (String(url).includes(":signJwt")) { const c = JSON.parse(JSON.parse(init.body).payload); assert.equal(c.scope, "https://www.googleapis.com/auth/gmail.send"); assert.equal(c.sub, "alerts@example.com"); return reply({ signedJwt: "signed" }); }
+    if (String(url).includes("oauth2.googleapis")) return reply({ access_token: "mail", expires_in: 3600 });
+    assert.match(String(url), /^https:\/\/gmail\.googleapis\.com\/gmail\/v1\/users\/me\/messages\/send$/); assert.equal(init.headers.authorization, "Bearer mail");
+    const raw = Buffer.from(JSON.parse(init.body).raw, "base64url").toString(), [head, body] = raw.split("\r\n\r\n"), mail = { to: /^To: (.+)$/m.exec(head)[1].trim(), head, text: Buffer.from(body, "base64").toString() }; if (mail.to.endsWith("@harbour.example")) sent.push(mail); return new Response("{}", { status: answer }); };
   try {
     await owner.query("delete from outbox");
     await owner.query("update records set status = 'active', due_at = now() - interval '1 minute', escalated_at = null where title = 'Substation walk, north fence'");
@@ -46,4 +52,10 @@ test("email: sent once, retried after a failure, carries no details, and is clea
     await owner.query("update outbox set next_attempt_at = now()"); await runJob("minute"); assert.equal(sent.length, first * 2);
     const { rows } = await owner.query("select distinct status, payload::text as p from outbox where channel = 'email'"); assert.deepEqual(rows, [{ status: "sent", p: "{}" }]);
   } finally { globalThis.fetch = real; }
+});
+test("email headers cannot be added to, and names outside plain English survive", { skip }, async () => {
+  const { message, header } = await import("../../src/server/mail.ts");
+  const m = message("a@example.com", "b@example.com", "Hello\r\nBcc: everyone@example.com", "Text"); assert.equal(m.split("\r\n\r\n")[0].split("\r\n").filter((l) => /^bcc:/i.test(l)).length, 0);
+  for (const to of ["b@example.com, c@example.com", "b@example.com\r\nBcc: c@example.com", "nobody"]) assert.throws(() => message("a@example.com", to, "x", "y"));
+  const subject = "You have been added to Vardren by Si\u00f4n & Sons \u2014 Gwynedd"; assert.equal([...header(subject).matchAll(/=\?UTF-8\?B\?([^?]+)\?=/g)].map((x) => Buffer.from(x[1], "base64").toString()).join(""), subject);
 });
