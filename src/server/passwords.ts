@@ -1,4 +1,6 @@
 import "server-only";
+import type { Letter } from "@/domain/letter";
+import { whenText } from "@/domain/time";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { platformPool, withTenant } from "./db";
@@ -53,7 +55,7 @@ export const setTemporary = { schema: z.object({ org: z.uuid(), password: text(1
     const x = await firstOf(db);
     if (!x || x.settled) throw settled();
     await setTemporaryPassword(db, i.org, x.id, hash);
-    await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [i.org, JSON.stringify({ to: x.email, subject: "Your Vardren account has a new temporary password", text: `Vardren has set a new temporary password for you at ${o.legal_name}. We will give it to you ourselves. It is never sent by email.\n\nYour organisation code is ${o.slug}. The password works for ${temporaryHours} hours, and you need to choose your own in that time.\n\nIf you did not expect this, tell us straight away.`, link: `${process.env.PUBLIC_URL ?? ""}/login` })]);
+    await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [i.org, JSON.stringify({ to: x.email, subject: "Your Vardren account has a new temporary password", kind: "Account security", name: x.name, heading: "You have a new temporary password", text: `Vardren has set a new temporary password for you. We will give it to you ourselves. It is never sent by email.\n\nSign in with it and choose your own within ${temporaryHours} hours.`, facts: [["Organisation", o.legal_name], ["Organisation code", o.slug], ["Your email", x.email]], action: "Go to sign in", link: `${process.env.PUBLIC_URL ?? ""}/login`, warning: "If you were not expecting this, tell your contact at Vardren straight away." } satisfies Letter & { to: string })]);
   });
   await log(a, "administrator.temporary_password_set", i.org);
 } };
@@ -66,7 +68,7 @@ export const removeAdminApp = { schema: z.object({ org: z.uuid(), email: z.email
     if (!x) throw notFoundError("An administrator with that email");
     await clearSecondFactor(db, i.org, x.id, "Vardren support");
     await db.query("insert into audit_events (organisation_id, action, target_type, target_id, detail) values ($1, 'mfa.reset', 'person', $2, '{\"by\": \"Vardren platform\"}')", [i.org, x.id]);
-    await db.query("insert into outbox (organisation_id, channel, payload) select $1, 'email', jsonb_build_object('to', email, 'subject', 'Vardren support removed an authenticator app', 'text', $3::text, 'link', $4::text) from people where active and role = 'administrator' and id <> $2", [i.org, x.id, `At their request, Vardren support removed the authenticator app for ${x.display_name}. They still need their password. If you did not expect this, tell us straight away.`, `${process.env.PUBLIC_URL ?? ""}/office/people`]);
+    await db.query("insert into outbox (organisation_id, channel, payload) select $1, 'email', $3::jsonb || jsonb_build_object('to', email, 'name', display_name) from people where active and role = 'administrator' and id <> $2", [i.org, x.id, JSON.stringify({ subject: "Vardren support removed an authenticator app", kind: "Account security", text: `Vardren support was asked to remove the authenticator app for ${x.display_name}, and has done so. They still need their password, and will set up an app again when they next sign in.`, facts: [["Administrator", x.display_name], ["When", whenText(new Date())]], action: "See your people", link: `${process.env.PUBLIC_URL ?? ""}/office/people`, warning: "If you were not expecting this, speak to them, then tell your contact at Vardren straight away." } satisfies Letter)]);
   });
   await log(a, "administrator.mfa_reset", i.org);
 } };

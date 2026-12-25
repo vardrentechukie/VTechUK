@@ -1,4 +1,5 @@
 import "server-only";
+import type { Letter } from "@/domain/letter";
 import { createHash, randomInt } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -23,8 +24,9 @@ const email = z.email("Enter a work email").transform((e) => e.toLowerCase());
 const day = z.iso.date().nullish().or(z.literal("").transform(() => null));
 const inOrder = (i: { startsOn?: string | null; endsOn?: string | null }) => { if (i.startsOn && i.endsOn && i.endsOn < i.startsOn) throw new HttpError(400, "The last day is before the first", { issues: [{ path: "endsOn", message: "The last day is before the first" }] }); };
 const personInput = { employeeNo: z.string().trim().max(40).default(""), displayName: z.string().trim().min(2).max(120), jobTitle: z.string().trim().max(100).default(""), role: z.enum(roles), capabilities: z.array(z.enum(personalGrants.map(([c]) => c) as [string, ...string[]])).default([]), siteIds: z.array(z.uuid()).default([]), optedOutOn: day, team: z.string().trim().max(60).default(""), startsOn: day, endsOn: day };
-async function queueInvite(db: PoolClient, org: string, to: string, name: string, slug: string, link: string, temporary = false) {
-  await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [org, JSON.stringify({ to, subject: `You have been added to Vardren by ${name}`, text: `Your organisation code is ${slug}. You need it each time you sign in.\n\n${temporary ? `Vardren has set a temporary password for you and will give it to you. It is not in this email. Sign in with it at ${process.env.PUBLIC_URL ?? ""}/login and choose your own within ${temporaryHours} hours.\n\nOr skip it: c` : "C"}hoose your password with the link below. It works once, for seven days. If it has, go to ${process.env.PUBLIC_URL ?? ""}/login and choose "I have forgotten my password".`, link })]);
+async function queueInvite(db: PoolClient, org: string, to: string, person: string, name: string, slug: string, link: string, temporary = false) {
+  await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [org, JSON.stringify({ to, subject: `You have been added to Vardren by ${name}`, kind: "Invitation", name: person, heading: `Welcome to Vardren`, text: `${name} has set up a Vardren account for you.\n\n${temporary ? `Vardren has set a temporary password for you and will give it to you. It is not in this email. Sign in with it and choose your own within ${temporaryHours} hours.\n\nYou can also skip it and choose your password now.` : "Choose your password to get started."} The button below works once, for seven days. After that, use “Forgotten it?” on the sign-in page.`,
+    facts: [["Organisation", name], ["Organisation code", slug], ["Your email", to], ["Sign-in page", `${process.env.PUBLIC_URL ?? ""}/login`]], action: "Choose your password", link, warning: "Please keep your organisation code safe. You need it to sign in. If you were not expecting this invitation, you can ignore this email." } satisfies Letter & { to: string })]);
 }
 /** Medical and intelligence clearance is asked for by one administrator and agreed by another. Returns what can be given straight away. */
 async function askClearance(db: PoolClient, p: Principal, personId: string, name: string, wanted: string[], has: string[]): Promise<string[]> {
@@ -62,7 +64,7 @@ const invite = action(z.object({ email, ...personInput }), async ({ p, db, audit
   if (slots !== new Set(i.siteIds).size) throw new HttpError(400, "Choose sites from the list");
   const { rows } = await db.query("insert into people (organisation_id, email, display_name, job_title, role, capabilities, site_ids, opted_out_on, employee_no, team, starts_on, ends_on) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning id", [p.organisationId, i.email, i.displayName, i.jobTitle, i.role, i.capabilities.filter((c) => !cleared.includes(c)), i.siteIds, i.optedOutOn ?? null, i.employeeNo, i.team, i.startsOn ?? null, i.endsOn ?? null]);
   await askClearance(db, p, rows[0].id, i.displayName, i.capabilities, []);
-  await queueInvite(db, p.organisationId, i.email, p.organisationName, p.organisationSlug, await invitation(db, p.organisationId, rows[0].id));
+  await queueInvite(db, p.organisationId, i.email, i.displayName, p.organisationName, p.organisationSlug, await invitation(db, p.organisationId, rows[0].id));
   await audit("person.invited", { type: "person", id: rows[0].id }, { role: i.role });
   return { id: rows[0].id };
 });
@@ -84,10 +86,10 @@ const update = action(z.object({ id: z.uuid(), ...personInput, active: z.boolean
 });
 const inviteAgain = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id }) => {
   need(p, "admin.manage");
-  const x = (await db.query("select email from people where id = $1 and active", [id])).rows[0];
+  const x = (await db.query("select email, display_name from people where id = $1 and active", [id])).rows[0];
   if (!x) throw notFoundError("That person");
   await limit(`invite:${id}`, 5, 3600);
-  await queueInvite(db, p.organisationId, x.email, p.organisationName, p.organisationSlug, await invitation(db, p.organisationId, id));
+  await queueInvite(db, p.organisationId, x.email, x.display_name, p.organisationName, p.organisationSlug, await invitation(db, p.organisationId, id));
   await audit("person.invited_again", { type: "person", id });
 });
 const resetApp = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id }) => {
@@ -172,7 +174,7 @@ export const platformActions = {
         const person = (await db.query("insert into people (organisation_id, email, display_name, role) values ($1, $2, $3, 'administrator') returning id", [id, i.adminEmail, i.adminName])).rows[0].id;
         await db.query("insert into channels (organisation_id, name, kind, created_by) values ($1, 'Everyone', 'channel', $2), ($1, 'Announcements', 'announcement', $2)", [id, person]);
         if (hash) await setTemporaryPassword(db, id, person, hash);
-        await queueInvite(db, id, i.adminEmail, i.legalName, i.slug, await invitation(db, id, person), Boolean(hash));
+        await queueInvite(db, id, i.adminEmail, i.adminName, i.legalName, i.slug, await invitation(db, id, person), Boolean(hash));
         await writeAudit(db, id, null, "organisation.created", { type: "organisation", id }, { by: "Vardren platform" });
       });
       await platformAudit(a, "organisation.created", id, { slug: i.slug });

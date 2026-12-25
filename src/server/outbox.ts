@@ -1,12 +1,13 @@
 import "server-only";
 import { sendNotification } from "web-push";
+import type { Letter } from "@/domain/letter";
 import { withTenant } from "./db";
-import { sendMail } from "./mail";
+import { sendLetter } from "./mail";
 
-async function deliver(channel: string, payload: Record<string, string>): Promise<"sent" | "gone"> {
+async function deliver(channel: string, payload: Record<string, string>, organisation: string | null): Promise<"sent" | "gone"> {
   const base = process.env.PUBLIC_URL ?? "";
   if (channel === "email") {
-    await sendMail(payload.to, payload.subject, `${payload.text}\n\n${payload.link ?? base + payload.href}\n`);
+    await sendLetter(payload.to, { ...(payload as unknown as Letter), link: payload.link ?? base + payload.href }, organisation);
     return "sent";
   }
   if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY || !process.env.VAPID_SUBJECT) throw new Error("push is not configured");
@@ -26,13 +27,14 @@ async function deliver(channel: string, payload: Record<string, string>): Promis
 export async function sendOutbox(org: string): Promise<Record<string, number>> {
   const claimed = await withTenant(org, async (db) => (await db.query(`update outbox o set attempts = attempts + 1, next_attempt_at = now() + interval '5 minutes'
     where id in (select id from outbox where status = 'queued' and next_attempt_at <= now() order by id limit 50 for update skip locked)
-    returning o.id, o.channel, o.attempts, o.payload, (select s.subscription::text from push_subscriptions s where s.endpoint = o.payload->>'endpoint') as subscription`)).rows);
+    returning o.id, o.channel, o.attempts, o.payload, (select s.subscription::text from push_subscriptions s where s.endpoint = o.payload->>'endpoint') as subscription,
+      (select legal_name from organisations where id = o.organisation_id) as organisation`)).rows);
   let sent = 0, failed = 0;
   await Promise.all(claimed.map(async (m) => {
     let status = "sent", error: string | null = null;
     try {
       if (m.channel === "push" && !m.subscription) status = "failed";
-      else if ((await deliver(m.channel, { ...m.payload, subscription: m.subscription })) === "gone") { status = "failed"; error = "the device has unsubscribed"; }
+      else if ((await deliver(m.channel, { ...m.payload, subscription: m.subscription }, m.organisation)) === "gone") { status = "failed"; error = "the device has unsubscribed"; }
     } catch (e) { error = (e as Error).message.slice(0, 300); status = m.attempts >= 8 ? "failed" : "queued"; }
     if (status === "sent") sent += 1; else failed += 1;
     // Once sent, the contents (which may include an invitation link) are cleared. Those that failed are kept for a week, so an administrator can try again.

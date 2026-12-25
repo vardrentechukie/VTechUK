@@ -1,4 +1,5 @@
 import "server-only";
+import type { Letter } from "@/domain/letter";
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import { Readable } from "node:stream";
 import type { PoolClient } from "pg";
@@ -231,7 +232,7 @@ const decide = action(z.object({ id: z.uuid(), to: z.enum(["approved", "refused"
   await audit("share.approved", { type: "share", id }, { recipient: s.recipient, days: s.days });
   if (s.kind === "evidence") await custody(db, p.organisationId, s.target_id, p.id, "Shared outside the organisation", `To ${s.recipient}. ${s.reason}`);
   const link = `/share/${p.organisationId}.${secret}`;
-  await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [p.organisationId, JSON.stringify({ to: s.recipient_email, subject: `${p.organisationName} has shared something with you`, text: `It is available for ${s.days} day${s.days === 1 ? "" : "s"}. When you open the link, we will email you a code to confirm it is you.`, link: `${process.env.PUBLIC_URL ?? ""}${link}` })]);
+  await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [p.organisationId, JSON.stringify({ to: s.recipient_email, subject: `${p.organisationName} has shared something with you`, kind: "Secure sharing", guest: true, heading: "Something has been shared with you", text: `${p.organisationName} has shared something with you securely through Vardren.\n\nWhen you open it, we will email you a code to confirm it is you.`, facts: [["Shared by", p.organisationName], ["Shared with", s.recipient], ["Available for", `${s.days} day${s.days === 1 ? "" : "s"}`]], action: "Open it securely", link: `${process.env.PUBLIC_URL ?? ""}${link}`, warning: "This is meant for you alone. Please do not forward it. If you were not expecting it, check with the sender before you open it." } satisfies Letter & { to: string })]);
   // Shown once. Only its hash is kept.
   return { link };
 });
@@ -256,7 +257,7 @@ export async function sendShareCode(token: string, ip: string): Promise<{ sent: 
     if (recent >= 3) throw new HttpError(429, "Too many codes have been sent. Wait 15 minutes and try again.");
     const code = String(randomInt(1_000_000)).padStart(6, "0");
     await db.query("insert into share_codes (organisation_id, share_id, code_hash, expires_at) values ($1, $2, $3, now() + interval '10 minutes')", [org, s.id, hashToken(s.id + code)]);
-    await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [org, JSON.stringify({ to: s.recipient_email, subject: `Your code is ${code}`, text: `Use ${code} to open what ${s.legal_name} has shared with you. It works for 10 minutes. If you did not ask for it, ignore this email.`, link: "", once: true })]);
+    await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [org, JSON.stringify({ to: s.recipient_email, subject: `Your code is ${code}`, kind: "Secure sharing", guest: true, heading: "Your code", text: `Enter this code to open what ${s.legal_name} has shared with you. It works for 10 minutes.`, code, link: "", warning: "Do not share this code with anyone. If you did not ask for it, ignore this email.", once: true } satisfies Letter & { to: string; once: true })]);
     return org;
   });
   if (org) await sendOutbox(org).catch((error) => console.error("share code will be sent by the next job", error));

@@ -43,6 +43,7 @@ test("email: sent once, retried after a failure, carries no details, and is clea
     await owner.query("update records set status = 'active', due_at = now() - interval '1 minute', escalated_at = null where title = 'Substation walk, north fence'");
     await runJob("minute"); const first = sent.length; assert.ok(first >= 2);
     assert.doesNotMatch(JSON.stringify(sent), /Ewa|Substation|Eastgate/); assert.match(sent[0].text, /https:\/\/example\.test\/control/);
+    for (const m of sent) { assert.match(m.html, /src="https:\/\/example\.test\/brand\/vardren-email-logo\.png"/); assert.match(m.html, /href="https:\/\/example\.test\//); assert.match(m.html, /Harbour/); assert.match(m.text, /Harbour/); }
     await runJob("minute"); assert.equal(sent.length, first, "waits before trying again");
     answer = 200; await owner.query("update outbox set next_attempt_at = now()"); await runJob("minute"); assert.equal(sent.length, first * 2);
     await owner.query("update outbox set next_attempt_at = now()"); await runJob("minute"); assert.equal(sent.length, first * 2);

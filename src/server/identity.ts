@@ -2,13 +2,15 @@ import "server-only";
 import type { PoolClient } from "pg";
 import { homeFor, type Role } from "@/domain/access";
 import { passwordProblem } from "@/domain/password";
+import type { Letter } from "@/domain/letter";
+import { whenText } from "@/domain/time";
 import { fromBase32, setupAddress, slotOf, toBase32 } from "@/domain/totp";
 import { randomBytes } from "node:crypto";
 import { writeAudit } from "./action";
 import { appPool, withPlatform, withTenant } from "./db";
 import { HttpError } from "./errors";
 import { setting, type GooglePerson } from "./google";
-import { sendMail } from "./mail";
+import { sendLetter } from "./mail";
 import { fingerprint, hashPassword, hashRecovery, leaked, newRecoveryCodes, newSecret, samePassword, seal, unseal } from "./secrets";
 
 /** Development sign-in exists only outside production builds, and only when switched on. */
@@ -43,11 +45,12 @@ const record = (db: PoolClient, a: Account, what: string, detail: object = {}) =
   : writeAudit(db, a.realm, a.who, what, { type: "person", id: a.who }, detail));
 const loginPage = (realm: Realm) => (realm === "platform" ? `${process.env.PLATFORM_URL ?? process.env.PUBLIC_URL ?? ""}/login${process.env.SURFACE === "all" ? "?platform=1" : ""}` : `${process.env.PUBLIC_URL ?? ""}/login`);
 /** Tells the owner of an account about a change to it. The platform console has no outbox, so its few emails go straight away. */
-async function tell(db: PoolClient, a: Account, subject: string, text: string, link = loginPage(a.realm)) {
-  if (a.realm !== "platform") return void (await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [a.realm, JSON.stringify({ to: a.email, subject, text, link, once: true })]));
-  await sendMail(a.email, subject, `${text}\n\n${link}\n`).catch((error) => console.error("a platform email was not sent:", (error as Error).message));
+async function tell(db: PoolClient, a: Account, subject: string, text: string, more: Partial<Letter> = {}) {
+  const letter: Letter = { subject, text, kind: "Account security", name: a.realm === "platform" ? undefined : a.name, link: loginPage(a.realm), action: "Go to sign in", facts: [["Account", a.email], ["When", whenText(new Date())]], ...more };
+  if (a.realm !== "platform") return void (await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [a.realm, JSON.stringify({ to: a.email, ...letter, once: true })]));
+  await sendLetter(a.email, letter).catch((error) => console.error("a platform email was not sent:", (error as Error).message));
 }
-const notYou = "\n\nIf this was not you, choose a new password straight away and tell your administrator.";
+const notYou: Partial<Letter> = { warning: "If this was not you, choose a new password straight away with “Forgotten it?” on the sign-in page, and tell your administrator." };
 
 // ---------------------------------------------------------------- Tokens: which realm to look in, then 256 random bits. Only a hash is stored.
 const shape = /^(platform|[0-9a-f]{8}-[0-9a-f-]{27})\.([A-Za-z0-9_-]{43})$/;
@@ -168,9 +171,9 @@ async function spend(db: PoolClient, a: Account, code: string): Promise<"wrong" 
   else if (!/^\d*$/.test(typed) && l.recovery.includes(spare)) {
     await db.query(`update ${t.logins} set recovery = array_remove(recovery, $2), code_failed = 0, code_locked_until = null where ${t.who} = $1`, [a.who, spare]);
     await record(db, a, "mfa.recovery_used", { left: l.recovery.length - 1 });
-    await tell(db, a, "A recovery code was used on your Vardren account", `Someone signed in with one of your recovery codes. You have ${l.recovery.length - 1} left.${notYou}`);
+    await tell(db, a, "A recovery code was used on your Vardren account", `Someone signed in with one of your recovery codes. You have ${l.recovery.length - 1} left.`, notYou);
   } else {
-    if (l.code_failed === 10) { await record(db, a, "mfa.locked"); await tell(db, a, "Wrong codes on your Vardren account", "Someone got past your password but entered ten wrong codes, so codes are switched off for 15 minutes. If this was not you, they know your password: choose a new one now."); }
+    if (l.code_failed === 10) { await record(db, a, "mfa.locked"); await tell(db, a, "Wrong codes on your Vardren account", "Someone entered the right password for your account, then ten wrong codes. Codes are switched off for 15 minutes.", { warning: "If this was not you, someone else knows your password. Choose a new one now with “Forgotten it?” on the sign-in page, and tell your administrator." }); }
     return "wrong";
   }
   return {};
@@ -182,7 +185,7 @@ async function turnOn(db: PoolClient, a: Account, sealed: string, code: string):
   await db.query(`insert into ${t.logins} (${t.who}, totp_secret, totp_on_at, totp_step, recovery) values ($1, $2, now(), $3, $4) on conflict (${t.who}) do update set totp_secret = excluded.totp_secret, totp_on_at = now(), totp_step = excluded.totp_step, recovery = excluded.recovery, code_failed = 0, code_locked_until = null`, [a.who, sealed, slot, recovery.map(hashRecovery)]);
   await db.query(`delete from ${t.steps} where ${t.who} = $1 and purpose <> 'password'`, [a.who]);
   await record(db, a, "mfa.set_up");
-  await tell(db, a, "An authenticator app was added to your Vardren account", `From now on you need its code to sign in.${notYou}`);
+  await tell(db, a, "An authenticator app was added to your Vardren account", `From now on you need its code to sign in.`, notYou);
   return { recovery };
 }
 
@@ -219,7 +222,7 @@ export async function forgotten(org: string | null, email: string): Promise<{ or
     const a = await accountBy(db, realm, { email });
     if (!a) return null;
     await record(db, a, "password.link_asked");
-    await tell(db, a, "Choose a new Vardren password", "Use the link below within one hour. It works once. You will still need your authenticator code to sign in.\n\nIf you did not ask for this, ignore it. Nothing changes until the link is used.", await passwordLink(db, a, 60));
+    await tell(db, a, "Choose a new Vardren password", "We were asked for a link to choose a new password for your account.\n\nThe link works once, for one hour. If you use an authenticator app, you will still need its code to sign in.", { heading: "Choose a new password", action: "Choose a new password", link: await passwordLink(db, a, 60), warning: "If you did not ask for this, you can ignore this email. Your password stays the same unless the link is used." });
     return a.realm;
   }).catch((error) => { console.error("a password link was not made:", (error as Error).message); return null; }), new Promise((r) => setTimeout(r, 900))]);
   return { org: sent && sent !== "platform" ? sent : null };
@@ -236,7 +239,7 @@ export async function chooseByLink(token: string, password: string): Promise<{ p
     if (!a) return false;
     await store(db, a, hash, null);
     await record(db, a, "password.changed", { by: "email link" });
-    await tell(db, a, "Your Vardren password was changed", `It was changed with a link sent to this address, and you have been signed out everywhere.${notYou}`);
+    await tell(db, a, "Your Vardren password was changed", `It was changed with a link sent to this address, and you have been signed out everywhere.`, notYou);
     return true;
   });
   if (!done) throw gone;
@@ -256,7 +259,7 @@ export async function clearSecondFactor(db: PoolClient, org: string, personId: s
   if (!a || !(await db.query("update logins set totp_secret = null, totp_on_at = null, totp_step = 0, recovery = '{}', code_failed = 0, code_locked_until = null where person_id = $1 and totp_on_at is not null", [personId])).rowCount) throw new HttpError(409, "They have no authenticator app set up");
   await db.query("delete from sign_in_steps where person_id = $1", [personId]);
   await endAll(db, a);
-  await tell(db, a, "Your Vardren authenticator app was removed", `${by} removed it, and you have been signed out. You will set one up again the next time you sign in.${notYou}`);
+  await tell(db, a, "Your Vardren authenticator app was removed", `${by} removed it, and you have been signed out. You will set one up again the next time you sign in.`, notYou);
 }
 
 // ---------------------------------------------------------------- Looking after your own account. The caller has checked who this is.
@@ -282,7 +285,7 @@ export async function changePassword(me: Me, current: string, password: string):
   }
   if (before.l?.password_hash && (await samePassword(password, before.l.password_hash))) throw refuse(before.l.temporary_until ? "Choose a different password from the temporary one" : "That is already your password");
   const hash = await preparePassword(password, [before.a.email, before.a.name]);
-  await mine(me, async (db, a) => { await store(db, a, hash, null); await record(db, a, "password.changed"); await tell(db, a, "Your Vardren password was changed", `You have been signed out everywhere.${notYou}`); });
+  await mine(me, async (db, a) => { await store(db, a, hash, null); await record(db, a, "password.changed"); await tell(db, a, "Your Vardren password was changed", `You have been signed out everywhere.`, notYou); });
 }
 export const startApp = (me: Me) => mine(me, (db, a) => enrolment(db, a, null));
 export async function confirmApp(me: Me, token: string, code: string): Promise<{ recovery: string[] }> {
@@ -302,14 +305,14 @@ export const freshCodes = (me: Me) => mine(me, async (db, a, t) => {
   const recovery = newRecoveryCodes();
   if (!(await db.query(`update ${t.logins} set recovery = $2 where ${t.who} = $1 and totp_on_at is not null`, [a.who, recovery.map(hashRecovery)])).rowCount) throw new HttpError(409, "Set up an authenticator app first");
   await record(db, a, "mfa.codes_replaced");
-  await tell(db, a, "New recovery codes for your Vardren account", `The old ones no longer work.${notYou}`);
+  await tell(db, a, "New recovery codes for your Vardren account", `The old ones no longer work.`, notYou);
   return { recovery };
 });
 export const removeApp = (me: Me) => mine(me, async (db, a, t) => {
   if (needsCode(a)) throw new HttpError(403, "Your role has to use an authenticator app. You can replace it with another.");
   await db.query(`update ${t.logins} set totp_secret = null, totp_on_at = null, recovery = '{}' where ${t.who} = $1`, [a.who]);
   await record(db, a, "mfa.removed");
-  await tell(db, a, "Your Vardren authenticator app was removed", `You now sign in with your password alone.${notYou}`);
+  await tell(db, a, "Your Vardren authenticator app was removed", `You now sign in with your password alone.`, notYou);
 });
 export const endMine = (me: Me, id: string | null) => mine(me, async (db, a, t) => { if (id) await db.query(`delete from ${t.sessions} where id = $1 and ${t.who} = $2`, [id, a.who]); else await endAll(db, a, me.session); await record(db, a, "session.ended_elsewhere"); });
 
