@@ -14,6 +14,8 @@ Design and decisions: [docs/design/system-design.md](docs/design/system-design.m
 | People and compliance | Rota with licence, leave, overlap and rest checks; hours approval; registers for licences, training, right to work, leave, onboarding, equipment, keys, property, clients, contracts and more; daily expiry checks; screening gaps; leaver list. |
 | Evidence and documents | Fingerprinted on the device, checked on arrival, custody history, integrity checks. Document versions, approval and signatures. External links need a second person and expire. |
 | Payroll | Gross pay from approved hours, two-person approval, export for the payroll provider. It does not calculate tax. |
+| Clients | Invoices from approved hours, PDF and Xero download, credit notes, and a separate login for clients ([docs/design/customers.md](docs/design/customers.md)). |
+| Setting up | Staff import from a spreadsheet, first steps, help, repeat SIA licence checks, and automatic deletion of old records once chosen. |
 | Reports | By site and period, frozen client reports, spreadsheet exports. |
 | Theo | Answers questions by looking things up as the person asking. It cannot change anything. Off until configured. |
 | Platform console | Organisations, plans and modules, suspension, background work, coded support access that never shows content. |

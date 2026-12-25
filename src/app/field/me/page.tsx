@@ -18,7 +18,7 @@ export default async function Me() {
   return <><div className="row between"><h1>{p.name}</h1><SignOut person={p.id} /></div>
     {toSign.length > 0 && <section className="panel m-lilac tint stack"><h2>To read and sign</h2>{toSign.map((d) => <a key={d.id} className="strong" href={`/field/documents/${d.id}`}>{d.title}</a>)}</section>}
     <section className="panel flush"><h2>Notifications</h2>{process.env.VAPID_PUBLIC_KEY && <div style={{ padding: "0 20px 12px" }}><PushButton publicKey={process.env.VAPID_PUBLIC_KEY} /></div>}<Notes notes={notes.slice(0, 12)} /></section>
-    <a className="panel strong" href="/field/shifts">Your shifts</a><a className="panel strong" href="/field/security">Your sign-in</a>
+    <a className="panel strong" href="/field/shifts">Your shifts</a><a className="panel strong" href="/field/security">Your sign-in</a><a className="panel strong" href="/field/help">Help</a>
     {kinds.map((k, i) => (lists[i].length > 0 || k.self === "create") && <details key={k.id} className="panel"><summary>{k.plural}{lists[i].length > 0 && ` (${lists[i].length})`}</summary><div className="stack">
       {lists[i].map((x) => <div key={x.id} className="row between"><span>{x.title}{x.expires_on && <span className="small muted" style={{ display: "block" }}>{k.expiry} {dateText(x.expires_on)}</span>}{x.data.startDate && <span className="small muted" style={{ display: "block" }}>{dateText(String(x.data.startDate))}</span>}</span><State is={x.status} kind={k} /></div>)}
       {k.self === "create" && <><h3>Add {k.label.toLowerCase()}</h3>{k.note && <p className="small muted">{k.note}</p>}<ActionForm target={{ action: "item.create" }} extra={{ kind: k.id }} submit="Send" saved="Sent" fields={kindFields(k)} /></>}</div></details>)}

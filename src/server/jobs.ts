@@ -1,9 +1,11 @@
 import "server-only";
 import type { PoolClient } from "pg";
 import { appPool, withTenant } from "./db";
+import { remindLicences } from "./licences";
 import { sendOutbox } from "./outbox";
 import { sweepIntegrity } from "./packs";
 import { prepareReports } from "./reports";
+import { applyRetention } from "./retention";
 import { sweepExpiries } from "./registers";
 import { sweepLoneWorkers } from "./records";
 import { extendStanding } from "./roster";
@@ -20,11 +22,11 @@ export const jobs: Record<string, (org: string) => Promise<Record<string, number
   /** Every night: stored evidence against its fingerprints. */
   integrity: sweepIntegrity,
   /** Every morning: expiry dates, client reports and the next stretch of any standing rota. */
-  daily: (org) => withTenant(org, async (db) => {
+  daily: async (org) => ({ ...(await withTenant(org, async (db) => {
     // Messages that never went out can be tried again for a week. After that their contents are cleared.
     await db.query("update outbox set payload = '{}'::jsonb where status = 'failed' and created_at < now() - interval '7 days'");
-    return { ...(await sweepExpiries(db, org)), reports: await prepareReports(db, org), rota: await extendStanding(db, org) };
-  }),
+    return { ...(await sweepExpiries(db, org)), reports: await prepareReports(db, org), rota: await extendStanding(db, org), licencesDue: await remindLicences(db, org) };
+  })), /* On its own, so that a problem deleting can never undo the morning's work. */ deleted: await withTenant(org, (db) => applyRetention(db, org)) }),
 };
 
 /** Runs a job for every active organisation. One organisation failing never stops the others, and the run is reported as failed. */

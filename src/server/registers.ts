@@ -76,7 +76,7 @@ export const itemDetail = (p: Principal, id: string) => inTenant(p, async (ctx) 
   if (kind.group === "Intelligence") await ctx.audit("item.read", { type: "item", id });
   return { item, kind, versions, manage, moves: manage ? kind.moves.filter((m) => m.from.includes(item.status) && m.to !== "paid") : [] };
 });
-async function saveVersion(db: PoolClient, id: string, actor: string | null, reason: string) {
+export async function saveVersion(db: PoolClient, id: string, actor: string | null, reason: string) {
   await db.query("insert into item_versions (organisation_id, item_id, version, title, data, status, changed_by, reason) select organisation_id, id, version, title, data, status, $2, $3 from items where id = $1", [id, actor, reason]);
 }
 

@@ -15,7 +15,7 @@ import { need, type Principal } from "./principal";
 export type RecordRow = {
   id: string; reference: string; type: RecordType; title: string; body: string; status: RecordStatus; sensitivity: string; priority: "normal" | "high" | "critical";
   site_id: string | null; site_name: string | null; author_id: string; author_name: string; assignee_name: string | null;
-  occurred_at: Date; due_at: Date | null; interval_minutes: number | null; version: number; updated_at: Date; data: { details?: IncidentDetails; discreet?: boolean; grading?: { source: string; information: string; handling: string } }; acknowledged_at: Date | null; resolved_at: Date | null;
+  occurred_at: Date; due_at: Date | null; interval_minutes: number | null; version: number; updated_at: Date; data: { details?: IncidentDetails; discreet?: boolean; grading?: { source: string; information: string; handling: string } }; acknowledged_at: Date | null; resolved_at: Date | null; hold_at: Date | null; hold_reason: string | null;
 };
 
 /**

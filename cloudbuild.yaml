@@ -9,6 +9,8 @@ substitutions:
   _VAPID_PUBLIC_KEY: ""       # REQUIRED, public half of the phone alert keys
   _BEHIND_LB: "0"             # 1 once infra/domain.sh has been run
   _INGRESS: all               # internal-and-cloud-load-balancing once infra/domain.sh has been run
+  _CONTACT_EMAIL: none        # where customers write for help, shown on the Help page
+  _SIGNUP_OPEN: "0"           # 1 opens /start, once src/config/legal.ts is filled in and approved
   _THEO: "THEO_ENABLED=0"     # for example THEO_ENABLED=1|THEO_TERMS_CONFIRMED=1|THEO_MODEL=...|THEO_LOCATION=europe-west2
 options: { logging: CLOUD_LOGGING_ONLY, dynamicSubstitutions: true }
 serviceAccount: projects/${PROJECT_ID}/serviceAccounts/vtechuk-deploy@${PROJECT_ID}.iam.gserviceaccount.com
@@ -36,7 +38,7 @@ steps:
     entrypoint: gcloud
     args: [run, deploy, vtechuk, "--image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/vtechuk/app:${BUILD_ID}", "--region=${_REGION}", "--ingress=${_INGRESS}", --no-invoker-iam-check,
       "--service-account=vtechuk-web@${PROJECT_ID}.iam.gserviceaccount.com", "--add-cloudsql-instances=${PROJECT_ID}:${_REGION}:vtechuk-db", --memory=1Gi, --min-instances=1, --max-instances=10, --concurrency=200, --timeout=1800, --cpu-boost,
-      "--set-env-vars=^|^SURFACE=company|REQUIRE_MFA=1|BEHIND_LOAD_BALANCER=${_BEHIND_LB}|GCP_PROJECT_ID=${PROJECT_ID}|PUBLIC_URL=${_PUBLIC_URL}|LEAKED_PASSWORD_CHECK=1|INTAKE_BUCKET=${PROJECT_ID}-vtechuk-intake|EVIDENCE_BUCKET=${PROJECT_ID}-vtechuk-evidence|DOCUMENTS_BUCKET=${PROJECT_ID}-vtechuk-documents|VAPID_PUBLIC_KEY=${_VAPID_PUBLIC_KEY}|VAPID_SUBJECT=${_PUBLIC_URL}|MAIL_FROM=${_MAIL_FROM}|GOOGLE_CLIENT_ID=${_GOOGLE_CLIENT_ID}|${_THEO}",
+      "--set-env-vars=^|^SURFACE=company|REQUIRE_MFA=1|BEHIND_LOAD_BALANCER=${_BEHIND_LB}|GCP_PROJECT_ID=${PROJECT_ID}|PUBLIC_URL=${_PUBLIC_URL}|LEAKED_PASSWORD_CHECK=1|INTAKE_BUCKET=${PROJECT_ID}-vtechuk-intake|EVIDENCE_BUCKET=${PROJECT_ID}-vtechuk-evidence|DOCUMENTS_BUCKET=${PROJECT_ID}-vtechuk-documents|VAPID_PUBLIC_KEY=${_VAPID_PUBLIC_KEY}|VAPID_SUBJECT=${_PUBLIC_URL}|MAIL_FROM=${_MAIL_FROM}|GOOGLE_CLIENT_ID=${_GOOGLE_CLIENT_ID}|PLATFORM_URL=${_PLATFORM_URL}|CONTACT_EMAIL=${_CONTACT_EMAIL}|SIGNUP_OPEN=${_SIGNUP_OPEN}|${_THEO}",
       "--set-secrets=DATABASE_URL=vtechuk-app-url:latest,CRON_SECRET=vtechuk-cron-secret:latest,RESEND_API_KEY=vtechuk-resend-key:latest,VAPID_PRIVATE_KEY=vtechuk-vapid-private:latest,AUTH_KEY=vtechuk-auth-key:latest"]
   - id: platform
     name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim

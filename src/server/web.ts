@@ -46,3 +46,4 @@ export const route = <C>(handler: Handler<C>, write = false) => async (req: Requ
   }
 };
 export const csvResponse = (name: string, csv: string) => new Response(csv, { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="${name}"`, "cache-control": "no-store" } });
+export const pdfResponse = (name: string, bytes: Uint8Array) => new Response(new Uint8Array(bytes), { headers: { "content-type": "application/pdf", "content-disposition": `attachment; filename="${name.replace(/[^A-Za-z0-9._-]/g, "-")}"`, "cache-control": "no-store", "x-content-type-options": "nosniff" } });

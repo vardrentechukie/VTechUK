@@ -2,7 +2,8 @@
 # Everything from an empty project to a running system, from Google Cloud Shell (already signed in, with every tool it needs).
 #   infra/go-live.sh PROJECT_ID          looks only: says what is there, and changes nothing
 #   infra/go-live.sh PROJECT_ID create   creates what is missing, deploys, and schedules the jobs. Safe to run again.
-# SIZE=starter (one small database, for trying it out) or SIZE=full (two zones, for real customers). Moving up later keeps the data.
+# SIZE=starter (one small database, for trying it out), SIZE=standby (the same, with a second copy in another zone that takes over by itself. About twice
+# the database cost, and what a control room needs) or SIZE=full (two zones, for real customers). Moving up later keeps the data.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 P="${1:?usage: go-live.sh PROJECT_ID [create]}"; MODE="${2:-look}"; export REGION="${REGION:-europe-west2}"; R="$REGION"
@@ -22,7 +23,7 @@ show "Virtual machines" compute.googleapis.com compute instances list --format='
 show "Scheduled jobs" cloudscheduler.googleapis.com scheduler jobs list --location="$R" --format='value(name)'
 if [ "$MODE" != create ]; then echo; echo "Nothing was changed."; exit 0; fi
 
-case "${SIZE:?set SIZE=starter or SIZE=full}" in starter) export DB_TIER=db-g1-small DB_AVAILABILITY=ZONAL ;; full) export DB_TIER=db-custom-2-7680 DB_AVAILABILITY=REGIONAL ;; *) echo "SIZE is starter or full"; exit 1 ;; esac
+case "${SIZE:?set SIZE=starter, SIZE=standby or SIZE=full}" in starter) export DB_TIER=db-g1-small DB_AVAILABILITY=ZONAL ;; standby) export DB_TIER=db-g1-small DB_AVAILABILITY=REGIONAL ;; full) export DB_TIER=db-custom-2-7680 DB_AVAILABILITY=REGIONAL ;; *) echo "SIZE is starter, standby or full"; exit 1 ;; esac
 [ "$BILLING" != False ] || { echo "Link a billing account to $P first."; exit 1; }
 # Your own addresses, once infra/domain.sh has been run and both really answer. Until then the Google addresses stay in use.
 BEHIND_LB=0; INGRESS=all; WAITING=""
@@ -51,10 +52,10 @@ for pair in web:vtechuk-vapid-private web:vtechuk-resend-key platform:vtechuk-re
 # Two settings that are not secret, kept here so that later deployments remember them. Set by infra/email.sh and infra/google.sh.
 remember() { [ -z "$2" ] || { have "$1" || g secrets create "$1" --replication-policy=user-managed --locations="$R" >/dev/null; printf '%s' "$2" | g secrets versions add "$1" --data-file=- >/dev/null; }; }
 recall() { if have "$1"; then g secrets versions access latest --secret="$1"; else printf none; fi; }
-remember vtechuk-mail-from "${MAIL_FROM:-}"; remember vtechuk-google-client-id "${GOOGLE_CLIENT_ID:-}"
+remember vtechuk-mail-from "${MAIL_FROM:-}"; remember vtechuk-google-client-id "${GOOGLE_CLIENT_ID:-}"; remember vtechuk-contact-email "${CONTACT_EMAIL:-}"; remember vtechuk-signup-open "${SIGNUP_OPEN:-}"
 
 echo "8. Build and deploy. About five minutes."
-g builds submit --config=cloudbuild.yaml --substitutions="_REGION=$R,_BEHIND_LB=$BEHIND_LB,_INGRESS=$INGRESS,_PUBLIC_URL=$PUBLIC_URL,_PLATFORM_URL=$PLATFORM_URL,_MAIL_FROM=$(recall vtechuk-mail-from),_GOOGLE_CLIENT_ID=$(recall vtechuk-google-client-id),_VAPID_PUBLIC_KEY=$(g secrets versions access latest --secret=vtechuk-vapid-public)"
+g builds submit --config=cloudbuild.yaml --substitutions="_REGION=$R,_BEHIND_LB=$BEHIND_LB,_INGRESS=$INGRESS,_PUBLIC_URL=$PUBLIC_URL,_PLATFORM_URL=$PLATFORM_URL,_MAIL_FROM=$(recall vtechuk-mail-from),_GOOGLE_CLIENT_ID=$(recall vtechuk-google-client-id),_CONTACT_EMAIL=$(recall vtechuk-contact-email),_SIGNUP_OPEN=$(recall vtechuk-signup-open),_VAPID_PUBLIC_KEY=$(g secrets versions access latest --secret=vtechuk-vapid-public)"
 
 echo "9. First platform administrator and the scheduled jobs"
 g run jobs execute vtechuk-migrate --region="$R" --update-env-vars="FIRST_PLATFORM_ADMIN=$FIRST_PLATFORM_ADMIN" --wait

@@ -65,6 +65,10 @@ export const registerKinds: readonly RegisterKindDef[] = [
     fields: [t("givenBy", "Given by", true), date("completedOn", "Completed", true)] },
   { id: "site-assurance", label: "Site assurance item", plural: "Site assurance", prefix: "ASR", group: "Compliance", module: "compliance", manage: "compliance.manage", site: true, expiry: "Review due", titleFrom: "item", ...checked,
     fields: [t("item", "Item", true, "For example: risk assessment, assignment instructions, fire plan"), t("owner", "Owner")] },
+  { id: "protect-duty", label: "Martyn’s Law step", plural: "Martyn’s Law", prefix: "MTL", group: "Compliance", module: "compliance", manage: "compliance.manage", site: true, expiry: "Review due", titleFrom: "area",
+    statuses: [s("open", "To do", "warn"), s("ready", "In place", "good")], moves: [{ from: ["open"], to: "ready", label: "Mark as in place", confirm: "This records that it is written down and people have been shown it." }, { from: ["ready"], to: "open", label: "Needs work again" }],
+    note: "Somewhere to keep track of preparation, site by site. The duty stays with whoever is responsible for the premises, and nothing here shows that a site complies. Read the Home Office and SIA guidance on GOV.UK first. Keep detailed plans and weak points out of this list.",
+    fields: [pick("area", "What", ["Expected numbers, and whether the site is in scope", "Responsible person", "Evacuation", "Moving people to safety inside", "Lockdown", "Telling people what is happening", "Monitoring", "Controlling movement", "Physical security", "Keeping security information safe", "Staff training and practice", "Telling the SIA", "Other"]), num("numbers", "Most people expected at once"), t("owner", "Who is seeing to it"), long("notes", "Notes")] },
 
   { id: "checkpoint", label: "Patrol checkpoint", plural: "Patrol checkpoints", prefix: "CHK", group: "Operations", manage: "ops.manage", open: true, site: true, titleFrom: "name", ...live, note: "Set a code and print it at the checkpoint, so a visit can only be recorded by someone standing there.",
     fields: [t("name", "Checkpoint", true), num("order", "Order on the route"), t("code", "Code shown at the checkpoint"), { ...long("questions", "Yes or no questions"), hint: "One to a line, worded so that Yes means all is well. For example: Is the fire door shut? A No is sent to supervisors as a site check." }] },
@@ -80,7 +84,7 @@ export const registerKinds: readonly RegisterKindDef[] = [
   { id: "vehicle", label: "Vehicle", plural: "Vehicles", prefix: "VEH", group: "Intelligence", module: "intelligence", manage: "intel.use", titleFrom: "registration", ...live, expiryNeeded: true, expiry: "Review due", fields: [t("registration", "Registration", true), t("description", "Make, model, colour"), long("grounds", "Why this is held", true)] },
   { id: "exclusion", label: "Exclusion", plural: "Exclusions", prefix: "EXC", group: "Intelligence", module: "intelligence", manage: "intel.use", site: true, titleFrom: "name", ...live, expiryNeeded: true, expiry: "Ends", fields: [t("name", "Name", true), long("grounds", "Reason", true), t("authorisedBy", "Authorised by", true)] },
 
-  { id: "client", label: "Client", plural: "Clients", prefix: "CLI", group: "Clients", module: "clients", manage: "clients.manage", titleFrom: "name", ...live, fields: [t("name", "Client", true), t("contactName", "Main contact"), t("contactEmail", "Contact email"), t("contactPhone", "Contact phone")] },
+  { id: "client", label: "Client", plural: "Clients", prefix: "CLI", group: "Clients", module: "clients", manage: "clients.manage", titleFrom: "name", ...live, fields: [t("name", "Client", true), t("contactName", "Main contact"), t("contactEmail", "Contact email"), t("contactPhone", "Contact phone"), long("billingAddress", "Billing address"), num("paymentDays", "Days to pay"), t("purchaseOrder", "Their order number")] },
   { id: "contract", label: "Contract", plural: "Contracts", prefix: "CTR", group: "Clients", module: "clients", manage: "clients.manage", site: true, expiry: "Ends", titleFrom: "client", ...live, fields: [t("client", "Client", true), date("startsOn", "Starts", true), num("weeklyHours", "Contracted hours a week"), { ...money("chargeRate", "Charge rate an hour (£)"), required: false }, { ...num("fillTarget", "Target: shifts covered (%)"), hint: "For example 98" }, num("patrolTarget", "Target: checkpoint visits a week"), long("terms", "Key terms")] },
 
   { id: "allowance", label: "Allowance", plural: "Allowances", prefix: "ALW", group: "Payroll", module: "payroll", manage: "payroll.manage", self: "read", person: true, titleFrom: "label", ...paid, fields: [t("label", "Allowance", true), money("amount", "Amount (£)"), date("onDate", "Date", true)] },
@@ -116,3 +120,6 @@ export function daysUntil(isoDay: string, now: Date): number {
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(now);
   return Math.round((Date.parse(isoDay) - Date.parse(today)) / 86_400_000);
 }
+
+/** A label in the middle of a sentence. Names keep their capitals. */
+export const inText = (label: string) => (label.startsWith("Martyn") ? label : label.toLowerCase());

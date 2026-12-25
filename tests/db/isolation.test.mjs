@@ -52,3 +52,15 @@ test("the application cannot change plans, status or the slug of an organisation
 test("the platform console role cannot read operational data", { skip }, async () => {
   for (const table of ["records", "people", "messages", "items", "evidence", "audit_events", "theo_messages"]) await assert.rejects(platform.query(`select 1 from ${table}`), /permission denied/, table);
 });
+test("old records can be deleted only by the company they belong to, only once old enough, and never by hand", { skip }, async () => {
+  for (const t of ["records", "record_versions", "items", "item_versions", "messages", "invoices", "licence_checks", "audit_events"]) await assert.rejects(as(a, `delete from ${t}`), /permission denied/, t);
+  await assert.rejects(as(a, "with x as (select set_config('app.purging', 'on', true)) delete from record_versions using x"), /permission denied/);
+  for (const sql of ["purge_records(now(), false, 500)", "purge_records(now() - interval '10 months', false, 500)", "purge_records(null, false, 500)", "purge_items('leavers', now() - interval '13 months', 500)", "purge_items('people', now() - interval '9 years', 500)", "purge_messages(now(), 500)"]) await assert.rejects(as(a, `select ${sql}`), /not allowed/, sql);
+  await assert.rejects(app.query("select purge_records(now() - interval '2 years', false, 500)"), /not allowed/); await assert.rejects(platform.query("select purge_records(now() - interval '2 years', false, 500)"), /permission denied/);
+  const c = await app.connect(); try { await c.query("begin"); await c.query("select set_config('app.org_id', $1, true)", [b]); const id = randomUUID(), by = (await c.query("select id from people limit 1")).rows[0].id;
+    await c.query("insert into records (id, organisation_id, type, reference, title, status, author_id, occurred_at, updated_at) values ($1, $2, 'incident', 'OLD-B', 'Old', 'locked', $3, now() - interval '2 years', now() - interval '2 years')", [id, b, by]); await c.query("select set_config('app.org_id', $1, true)", [a]);
+    await c.query("select purge_records(now() - interval '1 year', false, 500)"); await c.query("select set_config('app.org_id', $1, true)", [b]); assert.equal((await c.query("select 1 from records where id = $1", [id])).rowCount, 1, "another company's rules do not reach it"); assert.equal((await c.query("select purge_records(now() - interval '1 year', false, 500) as n")).rows[0].n, 1); } finally { await c.query("rollback"); c.release(); }
+});
+test("requests for an account can be left by the company service and never read by it", { skip }, async () => {
+  await assert.rejects(app.query("select * from signup_requests"), /permission denied/); await assert.rejects(app.query("insert into organisations (slug, legal_name) values ('sneaky', 'Sneaky Ltd')"), /permission denied/); for (const t of ["invoices", "client_users", "client_sessions", "licence_checks"]) await assert.rejects(platform.query(`select * from ${t}`), /permission denied/, t);
+});

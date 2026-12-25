@@ -5,6 +5,7 @@ import { SearchBox } from "@/components/chrome";
 import { readFilter, RecordFeed, RecordFilters, type Query } from "@/components/record-feed";
 import { Empty, Panel, State } from "@/components/ui";
 import { inTenant } from "@/server/action";
+import { setupHidden, setupSteps } from "@/server/import";
 import { signedIn } from "@/server/principal";
 import { besides, findRecords } from "@/server/records";
 import { findShifts } from "@/server/shifts";
@@ -17,12 +18,14 @@ export default async function Feed({ searchParams }: { searchParams: Promise<Que
     review: p.can("record.review") ? (await findRecords(db, p, { statuses: ["pending"] })).filter((r) => r.author_id !== p.id && r.type !== "handover").length : 0,
     shifts: (await findShifts(db, p, { from: fromLondon(day, "00:00"), to: fromLondon(addDays(day, 1), "00:00") })).filter((s) => s.status !== "cancelled"),
   }));
+  const steps = p.can("admin.manage") && !setupHidden(p) ? await setupSteps(p) : [];
   const rows = d.rows.slice(0, wanted), beside = await besides(p, rows), help = d.alerts.filter((r) => r.type === "assistance_request").length, late = d.alerts.filter((r) => r.type === "lone_worker_check" && (r.status === "overdue" || r.due_at! < now)).length;
   const more = new URLSearchParams(Object.entries(q).flatMap(([k, v]) => (k === "n" || v === undefined ? [] : (Array.isArray(v) ? v : [v]).map((x) => [k, x] as [string, string])))); more.set("n", String(wanted + step));
   return <><Live topics={["records", "shifts", "notifications"]} />
     <header className="head"><div><h1>{time < "12:00" ? "Good morning" : time < "18:00" ? "Good afternoon" : "Good evening"}, {p.name.split(" ")[0]}</h1><p>Here is the latest from {p.sites.length === 1 ? p.sites[0].name : p.role === "administrator" ? "every site" : "your sites"}.</p></div></header>
     <div className="page feed"><div className="stack">
       <div className="phoneonly"><SearchBox /></div>
+      {steps.some((s) => !s.done && !s.optional) && <a className="panel starter" href="/office/setup"><span><strong>Get started with Vardren</strong><span className="muted">Next: {steps.find((s) => !s.done && !s.optional)!.title.replace(/^./, (c) => c.toLowerCase())}</span></span><span className="strong">{steps.filter((s) => s.done && !s.optional).length} of {steps.filter((s) => !s.optional).length}</span></a>}
       {help + late > 0 && <a className="note bad strong" href={p.can("live.read") ? "/control" : "/office/todo"}>{help > 0 && `${help} request${help === 1 ? "" : "s"} for assistance. `}{late > 0 && `${late} overdue lone-worker check${late === 1 ? "" : "s"}. `}{p.can("live.read") ? "Open the live board." : "Open your to-do list."}</a>}
       {rows.length ? <RecordFeed rows={rows} beside={beside} now={now} /> : <Panel flush><Empty>{f.on ? "Nothing matches these filters." : "Nothing has been recorded yet. Log an incident and it will appear here."}</Empty></Panel>}
       {d.rows.length > wanted && wanted < 200 && <a className="btn quiet" href={`/office?${more}`}>Show more</a>}

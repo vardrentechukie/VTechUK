@@ -1,0 +1,118 @@
+import "server-only";
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import type { PoolClient } from "pg";
+import { cookies } from "next/headers";
+import { z } from "zod";
+import type { Letter } from "@/domain/letter";
+import { action, inTenant, limit, writeAudit } from "./action";
+import { appPool, withTenant } from "./db";
+import { HttpError, notFoundError, refuse } from "./errors";
+import { clientInvoiceFile, clientInvoices } from "./invoices";
+import { notify, peopleCovering } from "./notify";
+import { sendOutbox } from "./outbox";
+import { need, needRecentSignIn, type Principal } from "./principal";
+import { siteReport } from "./reports";
+
+/**
+ * Clients sign in here and nowhere else. They are not people in Vardren's sense: they have no role, no staff session and no way to call an action.
+ * They see the same counts and approved titles as a shared site report, for sites their company has a running contract for, and nothing else.
+ */
+export type ClientUser = { id: string; client_id: string; client: string; email: string; name: string; site_ids: string[]; see_invoices: boolean; status: string; requested_by: string; asked_by: string; decided_by: string | null; last_seen_at: Date | null; created_at: Date };
+const contracted = (db: PoolClient, clientId: string) => db.query("select distinct s.id, s.name from items k join sites s on s.id = k.site_id join items c on c.id = $1 where k.kind = 'contract' and k.status = 'active' and (k.expires_on is null or k.expires_on >= current_date) and lower(k.data->>'client') = lower(c.title) and c.kind = 'client' and c.status = 'active' order by s.name", [clientId]).then((r) => r.rows as { id: string; name: string }[]);
+export const clientAccess = (p: Principal) => inTenant(p, async ({ db }) => {
+  need(p, "clients.manage", "clients");
+  const users = (await db.query<ClientUser>("select u.*, c.title as client, a.display_name as asked_by from client_users u join items c on c.id = u.client_id join people a on a.id = u.requested_by order by u.status in ('requested') desc, u.status = 'active' desc, c.title, u.name limit 500")).rows;
+  const clients = (await db.query("select id, title from items where kind = 'client' and status = 'active' order by title")).rows as { id: string; title: string }[], sites: Record<string, { id: string; name: string }[]> = {};
+  for (const c of clients) sites[c.id] = (await contracted(db, c.id)).filter((s) => p.siteIds.includes(s.id));
+  return { users, clients, sites, names: new Map((await db.query("select id, name from sites")).rows.map((s) => [s.id as string, s.name as string])) };
+});
+const ask = action(z.object({ clientId: z.uuid("Choose a client"), name: z.string().trim().min(2, "Enter their name").max(120), email: z.email("Enter their email address").transform((e) => e.toLowerCase()), siteIds: z.array(z.uuid()).min(1, "Choose at least one site"), seeInvoices: z.boolean().default(false) }), async ({ p, db, audit }, i) => {
+  need(p, "clients.manage", "clients");
+  const open = new Set((await contracted(db, i.clientId)).map((s) => s.id).filter((s) => p.siteIds.includes(s)));
+  if (i.siteIds.some((s) => !open.has(s))) throw new HttpError(400, "They can only see sites that this client has a running contract for", { issues: [{ path: "siteIds", message: "Choose from this client’s own sites" }] });
+  if ((await db.query("select 1 from people where email = $1 and active", [i.email])).rowCount) throw new HttpError(409, "That address belongs to someone who works here");
+  if ((await db.query("select 1 from client_users where email = $1 and status in ('requested', 'active')", [i.email])).rowCount) throw new HttpError(409, "That address already has a client login, or one is waiting for a decision");
+  const id = (await db.query("insert into client_users (organisation_id, client_id, email, name, site_ids, see_invoices, requested_by) values ($1, $2, $3, $4, $5, $6, $7) returning id", [p.organisationId, i.clientId, i.email, i.name, [...new Set(i.siteIds)], i.seeInvoices, p.id])).rows[0].id;
+  await audit("client_login.requested", { type: "client_user", id }, { email: i.email, sites: i.siteIds.length, invoices: i.seeInvoices });
+  await notify(db, p.organisationId, (await peopleCovering(db, null, ["administrator"])).filter((x) => x !== p.id), { title: "A client login needs a second person to agree", body: i.name, href: "/office/client-access" });
+  return { id };
+});
+const decide = action(z.object({ id: z.uuid(), to: z.enum(["active", "refused", "stopped"]) }), async ({ p, db, audit }, { id, to }) => {
+  need(p, "clients.manage", "clients");
+  const u = (await db.query("select u.*, c.title as client from client_users u join items c on c.id = u.client_id where u.id = $1 for update of u", [id])).rows[0] as ClientUser | undefined;
+  if (!u) throw notFoundError("That login");
+  if (u.status !== (to === "stopped" ? "active" : "requested")) throw new HttpError(409, "That has already been decided");
+  if (to === "active") {
+    needRecentSignIn(p);
+    // The same rule as every other way of showing something outside the company.
+    if (u.requested_by === p.id) throw refuse("Someone else has to agree this");
+    if (!u.site_ids.every((s) => p.siteIds.includes(s))) throw refuse("Someone who covers all of those sites has to agree this");
+  }
+  await db.query("update client_users set status = $2, decided_by = $3 where id = $1", [id, to, p.id]);
+  if (to === "stopped") await db.query("delete from client_sessions where client_user_id = $1", [id]);
+  if (to === "active") await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [p.organisationId, JSON.stringify({ to: u.email, subject: `${p.organisationName} has set up your account`, kind: "Client account", guest: true, name: u.name, heading: "Your client account is ready", text: `${p.organisationName} has set up an account for you, so you can see how your sites are being looked after whenever you like.\n\nThere is no password. Each time you sign in, we email you a code.`, facts: [["Company", p.organisationName], ["Your account", u.client], ["Your email", u.email]], action: "Sign in", link: `${process.env.PUBLIC_URL ?? ""}/client?org=${p.organisationSlug}`, warning: "This is for you alone. If you were not expecting it, check with the company before you sign in." } satisfies Letter & { to: string })]);
+  await audit(`client_login.${to}`, { type: "client_user", id }, { email: u.email });
+});
+export const clientActions = { "client.ask": ask, "client.decide": decide };
+
+// ---------------------------------------------------------------- The client's side
+const live = process.env.NODE_ENV === "production", cookieName = live ? "__Host-vardren_client" : "vardren_client", hours = 8;
+const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+const orgFor = async (slug: string) => { const o = (await appPool().query("select id, status from organisation_for_slug($1)", [slug.trim().toLowerCase()])).rows[0]; return o?.status === "active" ? (o.id as string) : null; };
+const userBy = async (db: PoolClient, email: string) => (await db.query("select u.id from client_users u join organisations o on o.id = u.organisation_id where u.email = $1 and u.status = 'active' and 'clients' = any(o.modules)", [email.trim().toLowerCase()])).rows[0] as { id: string } | undefined;
+export const signInInput = z.object({ org: z.string().trim().min(1, "Enter the company code").max(50), email: z.email("Enter your email address") });
+/** Says the same, and takes about as long, whether or not there is such a login. */
+export async function sendClientCode(slug: string, email: string, ip: string): Promise<void> {
+  await limit(`client:${ip}`, 20, 900);
+  const org = await orgFor(slug);
+  const [sent] = await Promise.all([org && withTenant(org, async (db) => {
+    const u = await userBy(db, email);
+    if (!u || (await db.query("select count(*)::int as n from client_codes where client_user_id = $1 and created_at > now() - interval '15 minutes'", [u.id])).rows[0].n >= 3) return false;
+    const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+    await db.query("insert into client_codes (organisation_id, client_user_id, code_hash, expires_at) values ($1, $2, $3, now() + interval '10 minutes')", [org, u.id, hash(u.id + code)]);
+    await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [org, JSON.stringify({ to: email.trim().toLowerCase(), subject: `Your sign-in code is ${code}`, kind: "Client account", guest: true, heading: "Your sign-in code", text: "Enter this code to sign in. It works once, for 10 minutes.", code, link: "", warning: "Do not share this code with anyone. If you did not ask for it, ignore this email.", once: true } satisfies Letter & { to: string; once: true })]);
+    return true;
+  }).catch((error) => { console.error("a client code was not made:", (error as Error).message); return false; }), new Promise((r) => setTimeout(r, 700))]);
+  if (sent && org) void sendOutbox(org).catch((error) => console.error("a client code will be sent by the next job", (error as Error).message));
+}
+export async function openClient(slug: string, email: string, code: string, ip: string): Promise<void> {
+  await limit(`client-open:${ip}`, 30, 900);
+  const org = await orgFor(slug), wrong = new HttpError(401, "That code is not right, or it has run out. Check it, or ask for another.");
+  if (!org) throw wrong;
+  // The try is counted in its own transaction, so a wrong guess still counts.
+  const c = await withTenant(org, async (db) => { const u = await userBy(db, email); return u && (await db.query("update client_codes set attempts = attempts + 1 where id = (select id from client_codes where client_user_id = $1 order by id desc limit 1) and used_at is null and expires_at > now() and attempts < 5 returning id, code_hash, client_user_id", [u.id])).rows[0]; });
+  if (!c || !timingSafeEqual(Buffer.from(c.code_hash), Buffer.from(hash(c.client_user_id + code)))) throw wrong;
+  const secret = randomBytes(32).toString("base64url");
+  const good = await withTenant(org, async (db) => {
+    if (!(await db.query("update client_codes set used_at = now() where id = $1 and used_at is null", [c.id])).rowCount) return false;
+    await db.query("delete from client_sessions where expires_at < now()");
+    await db.query("insert into client_sessions (token_hash, organisation_id, client_user_id, expires_at) values ($1, $2, $3, now() + make_interval(hours => $4))", [hash(secret), org, c.client_user_id, hours]);
+    await db.query("update client_users set last_seen_at = now() where id = $1", [c.client_user_id]);
+    await writeAudit(db, org, null, "client_login.signed_in", { type: "client_user", id: c.client_user_id });
+    return true;
+  });
+  if (!good) throw wrong;
+  (await cookies()).set(cookieName, `${org}.${secret}`, { httpOnly: true, sameSite: "lax", secure: live, path: "/", maxAge: hours * 3600 });
+}
+export type ClientSession = { org: string; organisationName: string; settings: Record<string, unknown>; slug: string; userId: string; name: string; client: string; clientId: string; seeInvoices: boolean; sites: { id: string; name: string }[] };
+/** Everything is looked up again on each page, so ending a contract or a login shuts the door at once. */
+async function withClient<T>(work: (db: PoolClient, c: ClientSession) => Promise<T>): Promise<T | null> {
+  const [org, secret] = ((await cookies()).get(cookieName)?.value ?? "").split(".");
+  if (!secret || !z.uuid().safeParse(org).success) return null;
+  return withTenant(org, async (db) => {
+    const u = (await db.query("select u.*, c.title as client, o.legal_name, o.slug, o.settings from client_sessions s join client_users u on u.id = s.client_user_id join items c on c.id = u.client_id join organisations o on o.id = u.organisation_id where s.token_hash = $1 and s.expires_at > now() and u.status = 'active' and c.status = 'active' and o.status = 'active' and 'clients' = any(o.modules)", [hash(secret)])).rows[0];
+    if (!u) return null;
+    return work(db, { org, organisationName: u.legal_name, slug: u.slug, settings: u.settings, userId: u.id, name: u.name, client: u.client, clientId: u.client_id, seeInvoices: u.see_invoices, sites: (await contracted(db, u.client_id)).filter((s) => u.site_ids.includes(s.id)) });
+  });
+}
+export const clientHome = (q: { site?: string; from: string; to: string }) => withClient(async (db, c) => {
+  const site = c.sites.find((s) => s.id === q.site) ?? c.sites[0], report = site ? await siteReport(db, site.id, q.from, q.to) : null;
+  if (site) await writeAudit(db, c.org, null, "client_login.viewed", { type: "site", id: site.id }, { login: c.userId, from: q.from, to: q.to });
+  return { c, site, report, invoices: c.seeInvoices ? await clientInvoices(db, c.clientId) : null };
+});
+export const clientFile = (id: string) => withClient(async (db, c) => { if (!c.seeInvoices) throw notFoundError("That invoice"); const f = await clientInvoiceFile(db, c.clientId, id, c); await writeAudit(db, c.org, null, "invoice.downloaded", { type: "invoice", id }, { login: c.userId }); return f; });
+export async function closeClient(): Promise<void> {
+  const [org, secret] = ((await cookies()).get(cookieName)?.value ?? "").split(".");
+  if (secret && z.uuid().safeParse(org).success) await withTenant(org, (db) => db.query("delete from client_sessions where token_hash = $1", [hash(secret)]));
+  (await cookies()).set(cookieName, "", { httpOnly: true, sameSite: "lax", secure: live, path: "/", maxAge: 0 });
+}

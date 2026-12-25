@@ -3,6 +3,11 @@ import { z } from "zod";
 import { action, type Action } from "./action";
 import { adminActions } from "./admin";
 import { chatActions } from "./chat";
+import { clientActions } from "./clients";
+import { importActions, setupActions } from "./import";
+import { invoiceActions } from "./invoices";
+import { licenceActions } from "./licences";
+import { retentionActions } from "./retention";
 import { evidenceActions } from "./evidence";
 import { payrollActions } from "./payroll";
 import { recordActions } from "./records";
@@ -19,4 +24,4 @@ const mine = {
   }),
 };
 /** Every change the company application can make, in one place. */
-export const actions: Record<string, Action> = { ...recordActions, ...registerActions, ...rosterActions, ...shiftActions, ...evidenceActions, ...chatActions, ...payrollActions, ...reportActions, ...adminActions, ...mine };
+export const actions: Record<string, Action> = { ...recordActions, ...registerActions, ...rosterActions, ...shiftActions, ...evidenceActions, ...chatActions, ...payrollActions, ...reportActions, ...adminActions, ...importActions, ...setupActions, ...licenceActions, ...invoiceActions, ...clientActions, ...retentionActions, ...mine };

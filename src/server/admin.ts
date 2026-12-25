@@ -24,7 +24,7 @@ const email = z.email("Enter a work email").transform((e) => e.toLowerCase());
 const day = z.iso.date().nullish().or(z.literal("").transform(() => null));
 const inOrder = (i: { startsOn?: string | null; endsOn?: string | null }) => { if (i.startsOn && i.endsOn && i.endsOn < i.startsOn) throw new HttpError(400, "The last day is before the first", { issues: [{ path: "endsOn", message: "The last day is before the first" }] }); };
 const personInput = { employeeNo: z.string().trim().max(40).default(""), displayName: z.string().trim().min(2).max(120), jobTitle: z.string().trim().max(100).default(""), role: z.enum(roles), capabilities: z.array(z.enum(personalGrants.map(([c]) => c) as [string, ...string[]])).default([]), siteIds: z.array(z.uuid()).default([]), optedOutOn: day, team: z.string().trim().max(60).default(""), startsOn: day, endsOn: day };
-async function queueInvite(db: PoolClient, org: string, to: string, person: string, name: string, slug: string, link: string, temporary = false) {
+export async function queueInvite(db: PoolClient, org: string, to: string, person: string, name: string, slug: string, link: string, temporary = false) {
   await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [org, JSON.stringify({ to, subject: `You have been added to Vardren by ${name}`, kind: "Invitation", name: person, heading: `Welcome to Vardren`, text: `${name} has set up a Vardren account for you.\n\n${temporary ? `Vardren has set a temporary password for you and will give it to you. It is not in this email. Sign in with it and choose your own within ${temporaryHours} hours.\n\nYou can also skip it and choose your password now.` : "Choose your password to get started."} The button below works once, for seven days. After that, use “Forgotten it?” on the sign-in page.`,
     facts: [["Organisation", name], ["Organisation code", slug], ["Your email", to], ["Sign-in page", `${process.env.PUBLIC_URL ?? ""}/login`]], action: "Choose your password", link, warning: "Please keep your organisation code safe. You need it to sign in. If you were not expecting this invitation, you can ignore this email." } satisfies Letter & { to: string })]);
 }
@@ -50,6 +50,10 @@ const clearance = action(z.object({ id: z.uuid(), to: z.enum(["approved", "refus
   await audit(`clearance.${to}`, { type: "person", id: c.person_id }, { capability: c.capability });
 });
 /** Seats and sites are limited only if the plan says so. */
+export async function seatsLeft(db: PoolClient, p: Principal, what: "seat" | "site"): Promise<number | null> {
+  const r = (await db.query(what === "seat" ? "select seat_limit as cap, (select count(*)::int from people where active) as n from organisations where id = $1" : "select site_limit as cap, (select count(*)::int from sites where active) as n from organisations where id = $1", [p.organisationId])).rows[0];
+  return r.cap === null ? null : Math.max(0, r.cap - r.n);
+}
 async function underLimit(db: PoolClient, p: Principal, what: "seat" | "site") {
   const r = (await db.query(what === "seat" ? "select seat_limit as cap, (select count(*)::int from people where active) as n from organisations where id = $1" : "select site_limit as cap, (select count(*)::int from sites where active) as n from organisations where id = $1", [p.organisationId])).rows[0];
   if (r.cap !== null && r.n >= r.cap) throw new HttpError(409, `Your plan covers ${r.cap} active ${what === "seat" ? (r.cap === 1 ? "person" : "people") : r.cap === 1 ? "site" : "sites"}, and all are in use. Contact Vardren to add more.`);
@@ -122,7 +126,7 @@ const revoke = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id 
   await db.query("update support_grants set revoked_at = now() where id = $1 and revoked_at is null", [id]);
   await audit("support.revoked", { type: "support", id });
 });
-const settings = action(z.object({ controlPhone: z.string().trim().regex(/^[+0-9 ()-]{0,24}$/, "Enter a phone number"), escalateMinutes: z.coerce.number().int().min(1).max(60).default(10), assistMinutes: z.coerce.number().int().min(1).max(15).default(2), permanentPresence: z.boolean().default(false), maxShiftHours: z.coerce.number().min(4).max(24).default(13), lateMinutes: z.coerce.number().int().min(0).max(60).default(5),
+const settings = action(z.object({ controlPhone: z.string().trim().regex(/^[+0-9 ()-]{0,24}$/, "Enter a phone number"), escalateMinutes: z.coerce.number().int().min(1).max(60).default(10), assistMinutes: z.coerce.number().int().min(1).max(15).default(2), permanentPresence: z.boolean().default(false), maxShiftHours: z.coerce.number().min(4).max(24).default(13), lateMinutes: z.coerce.number().int().min(0).max(60).default(5), licenceCheckDays: z.coerce.number().int().min(1).max(90).default(30),
   quietHours: z.boolean().default(true), region: z.enum(regions.map(([r]) => r) as [string, ...string[]]).default("england-and-wales"), nightFrom: z.iso.time({ precision: -1 }).default("23:00"), nightTo: z.iso.time({ precision: -1 }).default("06:00"),
   extraHolidays: z.string().trim().default("").transform((v, ctx) => { const days = v.split(/[\s,]+/).filter(Boolean); if (days.some((d) => !z.iso.date().safeParse(d).success)) { ctx.addIssue({ code: "custom", message: "Write each date as 2027-06-14" }); return z.NEVER; } return days; }) }), async ({ p, db, audit }, i) => {
   need(p, "admin.manage");
@@ -143,6 +147,7 @@ export const outstanding = (p: Principal, id: string) => inTenant(p, async ({ db
 }));
 export const adminActions = { "org.settings": settings, "person.invite": invite, "person.update": update, "person.invite_again": inviteAgain, "person.mfa_reset": resetApp, "clearance.decide": clearance, "messages.retry": retryMessages, "site.save": site, "support.grant": grant, "support.revoke": revoke };
 
+export const planView = (p: Principal) => inTenant(p, async ({ db }) => (await db.query("select plan, seat_limit, site_limit, billing_url, price_note, (select count(*)::int from people where active) as people, (select count(*)::int from sites where active) as sites from organisations where id = $1", [p.organisationId])).rows[0] as { plan: string; seat_limit: number | null; site_limit: number | null; billing_url: string | null; price_note: string; people: number; sites: number });
 export const supportGrants = (p: Principal) => inTenant(p, async ({ db }) => { need(p, "admin.manage"); return (await db.query("select id, reason, expires_at, redeemed_by, redeemed_at, revoked_at from support_grants order by created_at desc limit 50")).rows as { id: string; reason: string; expires_at: Date; redeemed_by: string | null; redeemed_at: Date | null; revoked_at: Date | null }[]; });
 export const auditTrail = (p: Principal, f: { text?: string }) => inTenant(p, async ({ db }) => {
   need(p, "admin.manage");
@@ -151,17 +156,21 @@ export const auditTrail = (p: Principal, f: { text?: string }) => inTenant(p, as
 
 // ---------------------------------------------------------------- Platform console. Uses its own database role, which cannot read operational tables.
 const platformAudit = (a: PlatformAdmin, what: string, org: string | null, detail: object = {}) => platformPool().query("insert into platform_audit (actor, action, organisation_id, detail) values ($1, $2, $3, $4)", [a.email, what, org, JSON.stringify(detail)]);
-export type OrgRow = { id: string; slug: string; legal_name: string; status: string; plan: string; modules: string[]; seat_limit: number | null; site_limit: number | null; created_at: Date };
+export type OrgRow = { id: string; slug: string; legal_name: string; status: string; plan: string; modules: string[]; seat_limit: number | null; site_limit: number | null; billing_url: string | null; price_note: string; created_at: Date };
+export type SignupRow = { id: string; company: string; name: string; email: string; phone: string; officers: number; message: string; created_at: Date };
+/** Where card payments and Direct Debits may be taken. Any other address is refused, so a slip cannot send customers to the wrong place. */
+const payPlaces = ["buy.stripe.com", "billing.stripe.com", "invoice.stripe.com", "pay.gocardless.com"];
 export const platformHome = async () => ({
-  organisations: (await platformPool().query<OrgRow>("select id, slug, legal_name, status, plan, modules, seat_limit, site_limit, created_at from organisations order by legal_name")).rows,
+  organisations: (await platformPool().query<OrgRow>("select id, slug, legal_name, status, plan, modules, seat_limit, site_limit, billing_url, price_note, created_at from organisations order by legal_name")).rows,
+  requests: (await platformPool().query<SignupRow>("select id, company, name, email, phone, officers, message, created_at from signup_requests where status = 'new' order by created_at limit 100")).rows,
   jobs: (await platformPool().query("select distinct on (job) job, ok, detail, finished_at from job_runs order by job, id desc")).rows as { job: string; ok: boolean; detail: Record<string, unknown>; finished_at: Date }[],
   audit: (await platformPool().query("select a.id, a.actor, a.action, a.detail, a.created_at, o.legal_name from platform_audit a left join organisations o on o.id = a.organisation_id order by a.id desc limit 100")).rows as { id: string; actor: string; action: string; detail: Record<string, unknown>; created_at: Date; legal_name: string | null }[],
 });
 const recent = (a: PlatformAdmin) => needRecentSignIn(a);
 const cap = z.union([z.literal("").transform(() => null), z.null(), z.coerce.number().int().min(1).max(100_000)]).default(null);
 export const platformActions = {
-  "org.create": { schema: z.object({ legalName: z.string().trim().min(3).max(160), slug: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{1,40}$/, "Use lower-case letters, numbers and dashes"), adminName: z.string().trim().min(2).max(120), adminEmail: email, password: z.literal("").transform(() => undefined).or(z.string().max(1000)).optional(), /** Most guarding posts cannot be left empty, so this starts on. */ permanentPresence: z.boolean().default(true) }),
-    run: async (a: PlatformAdmin, i: { permanentPresence: boolean; legalName: string; slug: string; adminName: string; adminEmail: string; password?: string }) => {
+  "org.create": { schema: z.object({ legalName: z.string().trim().min(3).max(160), slug: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{1,40}$/, "Use lower-case letters, numbers and dashes"), adminName: z.string().trim().min(2).max(120), adminEmail: email, password: z.literal("").transform(() => undefined).or(z.string().max(1000)).optional(), /** Most guarding posts cannot be left empty, so this starts on. */ permanentPresence: z.boolean().default(true), /** The request this answers, if there was one. */ request: z.uuid().optional() }),
+    run: async (a: PlatformAdmin, i: { request?: string; permanentPresence: boolean; legalName: string; slug: string; adminName: string; adminEmail: string; password?: string }) => {
       recent(a);
       // If an earlier try stopped part way, the organisation is there with nobody in it. The same code finishes it. Anyone at all in it means it is taken.
       const half = (await platformPool().query("select id from organisations where slug = $1", [i.slug])).rows[0] as { id: string } | undefined;
@@ -177,6 +186,7 @@ export const platformActions = {
         await queueInvite(db, id, i.adminEmail, i.adminName, i.legalName, i.slug, await invitation(db, id, person), Boolean(hash));
         await writeAudit(db, id, null, "organisation.created", { type: "organisation", id }, { by: "Vardren platform" });
       });
+      if (i.request) await platformPool().query("update signup_requests set status = 'created', created_org = $2 where id = $1", [i.request, id]);
       await platformAudit(a, "organisation.created", id, { slug: i.slug });
       return { id };
     } },
@@ -187,6 +197,13 @@ export const platformActions = {
       if (!done.rowCount) throw notFoundError("That organisation");
       await platformAudit(a, "organisation.changed", i.id, i);
     } },
+  "org.billing": { schema: z.object({ id: z.uuid(), url: z.string().trim().max(500).refine((v) => !v || (URL.canParse(v) && new URL(v).protocol === "https:" && payPlaces.includes(new URL(v).hostname)), "Use a payment link from Stripe or GoCardless").default(""), note: z.string().trim().max(200).default("") }),
+    run: async (a: PlatformAdmin, i: { id: string; url: string; note: string }) => {
+      recent(a);
+      if (!(await platformPool().query("update organisations set billing_url = nullif($2, ''), price_note = $3 where id = $1", [i.id, i.url, i.note])).rowCount) throw notFoundError("That organisation");
+      await platformAudit(a, "organisation.billing_changed", i.id, i);
+    } },
+  "signup.close": { schema: z.object({ id: z.uuid() }), run: async (a: PlatformAdmin, i: { id: string }) => { if (!(await platformPool().query("update signup_requests set status = 'closed' where id = $1 and status = 'new'", [i.id])).rowCount) throw notFoundError("That request"); await platformAudit(a, "signup.closed", null, i); } },
   ...platformPasswordActions,
   "org.password": setTemporary,
   "org.mfa": removeAdminApp,
