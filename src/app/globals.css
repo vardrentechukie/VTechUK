@@ -32,7 +32,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .account { inset: auto auto 34px 100px; margin: 0; border: 1px solid var(--edge); border-radius: 18px; padding: 18px; width: 250px; background: #fff; box-shadow: 0 18px 50px -14px rgb(40 38 80 / 0.4); }
 .top { padding: 22px 26px 18px 6px; display: grid; gap: 20px; border-bottom: 1px solid var(--edge); } .top .mark { width: 122px; display: block; }
 .pills { display: flex; gap: 2px; padding: 3px; border-radius: 99px; background: #f3f3f6; width: fit-content; max-width: 100%; overflow-x: auto; scrollbar-width: none; } .pills a { padding: 6px 14px; border-radius: 99px; text-decoration: none; white-space: nowrap; font-size: 14px; color: #33343c; display: flex; align-items: center; gap: 7px; } .pills a:hover { background: #e6e6ec; } .pills a[aria-current] { background: var(--ink); color: #fff; font-weight: 550; } .pills a[aria-current] .count { background: var(--vardren-yellow); color: #000; }
-.work { background: var(--wash); margin-left: -86px; padding-left: 86px; border-radius: 0 0 26px 26px; min-height: calc(100% - 137px); }
+.work { display: flow-root; background: var(--wash); margin-left: -86px; padding-left: 86px; border-radius: 0 0 26px 26px; min-height: calc(100% - 137px); }
 .head { padding: 24px 26px 0 6px; display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: flex-end; justify-content: space-between; }
 .head h1 { font-size: 23px; } .head p { margin-top: 4px; max-width: 66ch; color: var(--text-muted); } .head .mono { font-size: 13px; color: var(--text-muted); margin-bottom: 3px; }
 

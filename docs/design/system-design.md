@@ -364,7 +364,7 @@ Each phase ends with a gate: tests passing, a restore or rollback rehearsed, and
 
 - Export tenant data from Supabase with the drift-check SQL first, so the plan starts from production as it is.
 - Move legacy `operational_records` into typed tables with a reversible migration. Keep the down script.
-- Migrate users through Identity Platform with forced password reset or passwordless invitation. No temporary passwords shown on screen.
+- Migrate users through Identity Platform with forced password reset or passwordless invitation. No temporary passwords shown on screen. (Since changed: a first administrator can be given one that lasts 24 hours.)
 - Rehearse cutover in staging with a copy of production data, with a freeze window and a written rollback.
 
 ---
