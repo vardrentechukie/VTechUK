@@ -72,6 +72,23 @@ await step("covering part of a picture: nothing can be marked before it has load
   const copy = (await n("select id from evidence where parent_id = $1", [id])).id, seen = await p.evaluate(async (at) => { const i = await createImageBitmap(await (await fetch(at)).blob()), k = document.createElement("canvas"); k.width = i.width; k.height = i.height; const g = k.getContext("2d"); g.drawImage(i, 0, 0); return [[...g.getImageData(120, 72, 1, 1).data], [...g.getImageData(380, 220, 1, 1).data]]; }, `/api/files/evidence/${copy}`);
   assert.deepEqual(seen, [[0, 0, 0, 255], [255, 255, 255, 255]]); await c.close();
 });
+await step("rota: a manager builds one from a pattern, gives a reason for the warnings, publishes it, and the officer confirms on their phone", async () => {
+  const { p, c } = await signIn("ruth@harbour.example", { width: 1360, height: 900 }), on = "button:has-text('Continue')";
+  await p.goto("/office/shifts/build"); await p.waitForSelector("text=Choose a pattern"); await p.waitForTimeout(500); const days = await p.locator(".strip .worked, .strip .on").count(); assert.equal(days, 16);
+  await p.click(on); await p.click(on); await p.selectOption("#site", { label: "Fenner Plant" });
+  // Siobhan and Tomasz only: going back must not lose what was chosen.
+  for (const who of ["Siobhan Doyle", "Tomasz Zielinski"]) await p.locator(".crew label", { hasText: who }).locator("input[type=checkbox]").check();
+  await p.click("button:has-text('Back')"); await p.click(on); assert.equal(await p.locator(".crew input[type=checkbox]:checked").count(), 2);
+  await p.click("button:has-text('Check for problems')"); await p.waitForSelector(".figures"); if (await p.locator("text=Leave out the blocked shifts").count()) { await p.click("text=Leave out the blocked shifts"); await p.waitForTimeout(1500); }
+  const before = (await n("select count(*)::int as n from shifts")).n; await p.click(on); await p.click("text=Publish now"); assert.equal(await p.locator("#why").count(), 1);
+  await p.fill("#why", "Checked by phone with both"); await p.locator("button.btn:has-text('Publish ')").last().click(); await p.waitForSelector("text=/Rota (saved|published)/", { timeout: 20000 });
+  const made = (await n("select count(*)::int as n from shifts")).n - before; assert.ok(made > 0);
+  const run = await n("select id from roster_runs order by created_at desc limit 1"); assert.equal((await n("select count(*)::int as n from shifts where run_id = $1 and published_at is not null", [run.id])).n, made);
+  assert.ok((await n("select count(*)::int as n from shift_exceptions e join shifts s on s.id = e.shift_id where s.run_id = $1 and e.reason = 'Checked by phone with both'", [run.id])).n > 0);
+  await c.close();
+  const siobhan = await signIn("siobhan@harbour.example", phone); await siobhan.p.goto("/field/shifts"); const mine = async () => (await n("select count(*)::int as n from shifts s join shift_assignments a on a.shift_id = s.id join people x on x.id = a.person_id where s.run_id = $1 and x.display_name = 'Siobhan Doyle' and a.status = 'accepted'", [run.id])).n;
+  assert.equal(await mine(), 0); await siobhan.p.locator(".shiftcard", { hasText: "Fenner Plant" }).filter({ hasText: "07:00" }).first().locator("button:has-text('Confirm')").click(); await siobhan.p.waitForTimeout(2000); assert.equal(await mine(), 1); await siobhan.c.close();
+});
 await step("no page threw an error", () => assert.deepEqual([...new Set(errors)], []));
 await browser.close(); await db.end();
 process.exit(failed ? 1 : 0);

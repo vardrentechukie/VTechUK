@@ -1,23 +1,36 @@
 import type { Metadata } from "next";
-import { addDays, dateText, dayText, fromLondon, hoursText, localParts, timeText } from "@/domain/time";
-import { distanceText } from "@/domain/patrol";
-import { ActButton, ActionForm } from "@/components/form";
+import { mondayOf } from "@/domain/roster";
+import { addDays, dateText, fromLondon, hoursText } from "@/domain/time";
 import { Live } from "@/components/live";
-import { Head, Panel, State, opts } from "@/components/ui";
-import { WeekBoard, weekStart } from "@/components/week-board";
-import { listPeople } from "@/server/admin";
+import { AddShift, PrintButton, Publish, RotaGrid, RotaMonth, type GridRow } from "@/components/rota-grid";
+import { Head, Panel } from "@/components/ui";
+import { WeekBoard } from "@/components/week-board";
 import { signedIn } from "@/server/principal";
+import { readRota } from "@/server/roster";
 import { listShifts } from "@/server/shifts";
-export const metadata: Metadata = { title: "Shifts" };
-export default async function Shifts({ searchParams }: { searchParams: Promise<{ week?: string }> }) {
-  const p = await signedIn(), q = await searchParams, today = localParts(new Date()).date;
-  const base = /^\d{4}-\d{2}-\d{2}$/.test(q.week ?? "") && !Number.isNaN(Date.parse(q.week!)) ? q.week! : today, from = weekStart(base), to = addDays(from, 7);
-  const [shifts, people] = await Promise.all([listShifts(p, { from: fromLondon(from, "00:00"), to: fromLondon(to, "00:00") }), listPeople(p)]);
-  const manage = p.can("workforce.manage"), waiting = shifts.filter((s) => s.status === "finished").length;
-  return <><Live topics={["shifts"]} /><Head title="Shifts" actions={<><a className="btn soft" href={`?week=${addDays(from, -7)}`}>Week before</a><a className="btn soft" href={`?week=${to}`}>Week after</a></>}>{dateText(from)} to {dateText(addDays(from, 6))}. {waiting ? `${waiting} with hours to approve.` : "No hours waiting for approval."}</Head>
-    <div className="page">{manage && <Panel><details><summary>Plan a shift</summary><ActionForm two target={{ action: "shift.create" }} submit="Save shift" fields={[{ name: "personId", label: "Person", type: "select", required: true, options: opts(people.filter((x) => x.active)) }, { name: "siteId", label: "Site", type: "select", required: true, options: opts(p.sites) }, { name: "date", label: "Date", type: "date", required: true, value: base >= today ? base : today }, { name: "start", label: "Starts", type: "time", required: true }, { name: "end", label: "Ends", type: "time", required: true, hint: "Earlier than the start means the next day" }, { name: "breakMinutes", label: "Unpaid break (minutes)", type: "number", value: "0" }, { name: "overtime", label: "Pay as overtime", type: "check" }, { name: "acceptWarnings", label: "Go ahead anyway if there are warnings", type: "check" }]} /></details></Panel>}
-      <Panel title="This week" flush><WeekBoard shifts={shifts} from={from} today={today} links /></Panel>
-      {Array.from({ length: 7 }, (_, i) => addDays(from, i)).map((day) => { const rows = shifts.filter((s) => localParts(s.starts_at).date === day); return rows.length > 0 && <Panel key={day} flush title={`${dayText(`${day}T12:00:00Z`)}${day === today ? ", today" : ""}`}><ul className="list">{rows.map((s) => <li key={s.id} id={s.id}><span><strong>{s.person_name}</strong><span className="muted" style={{ display: "block" }}>{s.site_name}, {timeText(s.starts_at)} to {timeText(s.ends_at)}{s.overtime && ", overtime"}{s.started_at && `. Started ${timeText(s.started_at)}`}{s.finished_at && `, finished ${timeText(s.finished_at)}`}{s.worked_minutes !== null && `. ${hoursText(s.worked_minutes)} worked`}</span>{s.start_distance !== null && s.start_distance > s.radius_metres && <span className="small" style={{ display: "block", color: "var(--critical-text)" }}>Booked on {distanceText(s.start_distance)} from the site</span>}</span>
-        <div className="row" style={{ justifyContent: "flex-end" }}><State is={s.status} />{manage && ["scheduled", "missed"].includes(s.status) && s.ends_at > new Date() && <a className="btn soft small" href={`/office/shifts/${s.id}`}>Find cover</a>}{manage && s.status === "scheduled" && <ActButton target={{ action: "shift.cancel" }} input={{ id: s.id }} label="Cancel shift" tone="quiet small" confirm={`${s.person_name} will be told that this shift is cancelled.`} />}
-          {manage && s.person_id !== p.id && ["finished", "missed"].includes(s.status) && <details><summary className="small">Approve hours</summary><ActionForm target={{ action: "shift.approve" }} extra={{ id: s.id }} submit="Approve" fields={[{ name: "workedMinutes", label: "Paid minutes", type: "number", required: true, value: String(s.worked_minutes ?? 0) }, { name: "reason", label: "Reason, if you change it" }]} /></details>}</div></li>)}</ul></Panel>; })}</div></>;
+import { Filters, cellOf, day, editorChoices, filterOf, gridDays, link, today, type Query } from "./shared";
+export const metadata: Metadata = { title: "Rota" };
+export default async function Rota({ searchParams }: { searchParams: Promise<Query> }) {
+  const p = await signedIn(), q = await searchParams, now = today();
+  if (!p.can("workforce.manage")) {
+    const from = mondayOf(day(q.week, now)), to = addDays(from, 7);
+    return <><Live topics={["shifts"]} /><Head title="Shifts" actions={<><a className="btn soft" href={`?week=${addDays(from, -7)}`}>Week before</a><a className="btn soft" href={`?week=${to}`}>Week after</a></>}>{dateText(from)} to {dateText(addDays(from, 6))}.</Head><div className="page"><Panel flush><WeekBoard shifts={await listShifts(p, { from: fromLondon(from, "00:00"), to: fromLondon(to, "00:00") })} from={from} today={now} links={false} /></Panel></div></>;
+  }
+  const f = filterOf(q), view = q.view === "month" ? "month" : "week", by = q.by === "site" ? "site" : "person", base = day(q.week, now);
+  const first = `${base.slice(0, 7)}-01`, last = addDays(`${addDays(first, 32).slice(0, 7)}-01`, -1), from = mondayOf(view === "month" ? first : base), to = view === "month" ? addDays(mondayOf(last), 6) : addDays(from, 6);
+  const back = view === "month" ? addDays(first, -1) : addDays(from, -7), ahead = view === "month" ? addDays(last, 1) : addDays(from, 7);
+  const [rows, { editor, all }] = await Promise.all([readRota(p, from, to, f), editorChoices(p)]), cells = rows.map(cellOf), live = rows.filter((s) => s.status !== "cancelled");
+  const drafts = live.filter((s) => s.status === "draft"), open = live.filter((s) => !s.person_id && ["draft", "scheduled"].includes(s.status)).length, waiting = live.filter((s) => s.status === "scheduled" && s.answer === "assigned" && s.starts_at > new Date()).length;
+  // Everyone on this rota comes first, then everyone else who could be, so an empty row can still take a shift.
+  const seen = new Set(live.map((s) => s.person_id)), team = all.people.filter((x) => (!f.person || x.id === f.person) && (!f.team || x.team === f.team) && (!f.site || x.every ? seen.has(x.id) || !x.every : x.siteIds.includes(f.site) || seen.has(x.id)));
+  const people: GridRow[] = [{ id: "", name: "Open shifts" }, ...team.sort((a, b) => Number(seen.has(b.id)) - Number(seen.has(a.id)) || a.name.localeCompare(b.name)).map((x) => ({ id: x.id, name: x.name, note: hours(live.filter((s) => s.person_id === x.id)) || x.team }))];
+  const sites: GridRow[] = p.sites.filter((s) => !f.site || s.id === f.site).map((s) => ({ id: s.id, name: s.name, note: hours(live.filter((x) => x.site_id === s.id)) })), keep: Query = { view: q.view, by: q.by, week: q.week };
+  const label = view === "month" ? new Date(`${first}T12:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric" }) : `${dateText(from)} to ${dateText(to)}`;
+  return <><Live topics={["shifts"]} /><Head title="Rota" actions={<><Publish count={drafts.length} from={from} to={to} siteId={f.site} label={label} /><AddShift choices={editor} date={base >= now ? base : now} /><a className="btn" href="/office/shifts/build">Build a rota</a></>}>{label}. {open ? <a href="/office/shifts/open">{open} open</a> : "No open shifts"}. {waiting > 0 && <><a href={link(q, { status: "unanswered" })}>{waiting} not confirmed</a>. </>}{drafts.length > 0 && `${drafts.length} drafts that officers cannot see.`}</Head>
+    <div className="page"><div className="row between no-print"><nav className="pills" aria-label="View"><a href={link(q, { view: undefined, by: undefined })} aria-current={view === "week" && by === "person" ? "page" : undefined}>By person</a><a href={link(q, { view: undefined, by: "site" })} aria-current={view === "week" && by === "site" ? "page" : undefined}>By site</a><a href={link(q, { view: "month", by: undefined })} aria-current={view === "month" ? "page" : undefined}>Month</a></nav>
+      <div className="row"><a className="btn soft" href={link(q, { week: back })}>{view === "month" ? "Month" : "Week"} before</a><a className="btn soft" href={link(q, { week: undefined })}>Today</a><a className="btn soft" href={link(q, { week: ahead })}>{view === "month" ? "Month" : "Week"} after</a><PrintButton /><a className="btn soft" href={`/api/export?what=rota&from=${from}&to=${to}`}>Spreadsheet</a></div></div>
+      <Filters q={q} all={all} sites={p.sites} keep={keep} />
+      <Panel flush>{view === "month" ? <RotaMonth days={gridDays(from, Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1, first.slice(0, 7))} cells={cells} choices={editor} manage /> : <RotaGrid days={gridDays(from, 7)} rows={by === "site" ? sites : people} cells={cells} by={by} choices={editor} manage />}</Panel>
+      <p className="small muted no-print">Drag a shift to another day or row, or open it to change anything. Every move is checked before it is saved.</p></div></>;
 }
+const hours = (list: { starts_at: Date; ends_at: Date; break_minutes: number }[]) => (list.length ? hoursText(list.reduce((n, s) => n + Math.round((+s.ends_at - +s.starts_at) / 60_000) - s.break_minutes, 0)) : "");

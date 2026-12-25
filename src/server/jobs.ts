@@ -6,6 +6,7 @@ import { sweepIntegrity } from "./packs";
 import { prepareReports } from "./reports";
 import { sweepExpiries } from "./registers";
 import { sweepLoneWorkers } from "./records";
+import { extendStanding } from "./roster";
 import { sweepMissedShifts } from "./shifts";
 
 type Work = (db: PoolClient, org: string) => Promise<Record<string, number>>;
@@ -18,11 +19,11 @@ export const jobs: Record<string, (org: string) => Promise<Record<string, number
   },
   /** Every night: stored evidence against its fingerprints. */
   integrity: sweepIntegrity,
-  /** Every morning: expiry dates and client reports. */
+  /** Every morning: expiry dates, client reports and the next stretch of any standing rota. */
   daily: (org) => withTenant(org, async (db) => {
     // Messages that never went out can be tried again for a week. After that their contents are cleared.
     await db.query("update outbox set payload = '{}'::jsonb where status = 'failed' and created_at < now() - interval '7 days'");
-    return { ...(await sweepExpiries(db, org)), reports: await prepareReports(db, org) };
+    return { ...(await sweepExpiries(db, org)), reports: await prepareReports(db, org), rota: await extendStanding(db, org) };
   }),
 };
 

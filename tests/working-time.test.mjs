@@ -25,3 +25,9 @@ test("leave does not hide long weeks", () => {
 test("two weeks without a day off warns", () => assert.ok(rules(run(2, 7, 9, 6)).includes("weekly-rest")));
 test("night hours are counted between 23:00 and 06:00", () => { assert.equal(nightHours(shift(0, 19, 12)), 7); assert.equal(nightHours(shift(0, 8, 12)), 0); assert.equal(nightHours(shift(0, 2, 8)), 4); });
 test("weekly hours use the Monday-to-Sunday week", () => assert.equal(weekHours([shift(-1, 8, 10), shift(0, 8, 10), shift(6, 8, 5), shift(7, 8, 9)], at(0, 0)), 15));
+test("4 on, 4 off of 12-hour shifts is lawful, so building it raises no weekly-hours warning on any shift", () => {
+  const all = []; for (let d = 0; d < 56; d += 1) if (d % 8 < 4) all.push(shift(d, 7, 12));
+  for (const s of all) assert.ok(!rules(workingTimeConflicts(s, all.filter((x) => x !== s), { permanentPresence: false, optedOut: false, leaveDays: 0 })).some((r) => r.startsWith("average")), String(s.start));
+  // Six long days every week still warns from the start.
+  const six = []; for (let d = 0; d < 28; d += 1) if (d % 7 < 6) six.push(shift(d, 7, 12)); assert.ok(rules(workingTimeConflicts(six[0], six.slice(1), { permanentPresence: false, optedOut: false, leaveDays: 0 })).includes("average-hours"));
+});

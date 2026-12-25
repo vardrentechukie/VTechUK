@@ -11,15 +11,17 @@ import { createAccount, createTenant, setAccountDisabled } from "./identity";
 import { notify, peopleCovering } from "./notify";
 import { need, needRecentSignIn, type PlatformAdmin, type Principal } from "./principal";
 
-export type PersonRow = { id: string; employee_no: string; display_name: string; email: string; job_title: string; role: Role; capabilities: string[]; site_ids: string[]; opted_out_on: string | null; active: boolean; joined: boolean };
+export type PersonRow = { id: string; employee_no: string; display_name: string; email: string; job_title: string; role: Role; capabilities: string[]; site_ids: string[]; opted_out_on: string | null; team: string; starts_on: string | null; ends_on: string | null; active: boolean; joined: boolean };
 export const listPeople = (p: Principal) => inTenant(p, async ({ db }) => {
   if (p.role === "officer") throw refuse();
-  return (await db.query<PersonRow>("select id, employee_no, display_name, email, job_title, role, capabilities, site_ids, to_char(opted_out_on, 'YYYY-MM-DD') as opted_out_on, active, identity_subject is not null as joined from people where $1 or id = $2 or site_ids && $3::uuid[] order by active desc, display_name", [p.role === "administrator", p.id, p.siteIds])).rows;
+  return (await db.query<PersonRow>("select id, employee_no, display_name, email, job_title, role, capabilities, site_ids, to_char(opted_out_on, 'YYYY-MM-DD') as opted_out_on, team, to_char(starts_on, 'YYYY-MM-DD') as starts_on, to_char(ends_on, 'YYYY-MM-DD') as ends_on, active, identity_subject is not null as joined from people where $1 or id = $2 or site_ids && $3::uuid[] order by active desc, display_name", [p.role === "administrator", p.id, p.siteIds])).rows;
 });
 export const allSites = (p: Principal) => inTenant(p, async ({ db }) => (await db.query("select id, name, address, active, licence_type, induction_required, latitude, longitude, radius_metres from sites order by active desc, name")).rows as { id: string; name: string; address: string; active: boolean; licence_type: string; induction_required: boolean; latitude: number | null; longitude: number | null; radius_metres: number }[]);
 
 const email = z.email("Enter a work email").transform((e) => e.toLowerCase());
-const personInput = { employeeNo: z.string().trim().max(40).default(""), displayName: z.string().trim().min(2).max(120), jobTitle: z.string().trim().max(100).default(""), role: z.enum(roles), capabilities: z.array(z.enum(personalGrants.map(([c]) => c) as [string, ...string[]])).default([]), siteIds: z.array(z.uuid()).default([]), optedOutOn: z.iso.date().nullish().or(z.literal("").transform(() => null)) };
+const day = z.iso.date().nullish().or(z.literal("").transform(() => null));
+const inOrder = (i: { startsOn?: string | null; endsOn?: string | null }) => { if (i.startsOn && i.endsOn && i.endsOn < i.startsOn) throw new HttpError(400, "The last day is before the first", { issues: [{ path: "endsOn", message: "The last day is before the first" }] }); };
+const personInput = { employeeNo: z.string().trim().max(40).default(""), displayName: z.string().trim().min(2).max(120), jobTitle: z.string().trim().max(100).default(""), role: z.enum(roles), capabilities: z.array(z.enum(personalGrants.map(([c]) => c) as [string, ...string[]])).default([]), siteIds: z.array(z.uuid()).default([]), optedOutOn: day, team: z.string().trim().max(60).default(""), startsOn: day, endsOn: day };
 async function queueInvite(db: PoolClient, org: string, to: string, name: string, slug: string, link: string) {
   await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [org, JSON.stringify({ to, subject: `You have been added to Vardren by ${name}`, text: `Your organisation code is ${slug}. You need it each time you sign in.\n\nChoose your password with the link below. It works once and runs out quickly. If it has, go to ${process.env.PUBLIC_URL ?? ""}/login and choose "I have forgotten my password".`, link })]);
 }
@@ -52,11 +54,12 @@ async function underLimit(db: PoolClient, p: Principal, what: "seat" | "site") {
 const invite = action(z.object({ email, ...personInput }), async ({ p, db, audit }, i) => {
   need(p, "admin.manage");
   if (i.role === "administrator") needRecentSignIn(p);
+  inOrder(i);
   await underLimit(db, p, "seat");
   if ((await db.query("select 1 from people where email = $1", [i.email])).rowCount) throw new HttpError(409, "Someone with that email is already here");
   const slots = (await db.query("select count(*)::int as n from sites where id = any($1::uuid[])", [i.siteIds])).rows[0].n;
   if (slots !== new Set(i.siteIds).size) throw new HttpError(400, "Choose sites from the list");
-  const { rows } = await db.query("insert into people (organisation_id, email, display_name, job_title, role, capabilities, site_ids, opted_out_on, employee_no) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id", [p.organisationId, i.email, i.displayName, i.jobTitle, i.role, i.capabilities.filter((c) => !cleared.includes(c)), i.siteIds, i.optedOutOn ?? null, i.employeeNo]);
+  const { rows } = await db.query("insert into people (organisation_id, email, display_name, job_title, role, capabilities, site_ids, opted_out_on, employee_no, team, starts_on, ends_on) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) returning id", [p.organisationId, i.email, i.displayName, i.jobTitle, i.role, i.capabilities.filter((c) => !cleared.includes(c)), i.siteIds, i.optedOutOn ?? null, i.employeeNo, i.team, i.startsOn ?? null, i.endsOn ?? null]);
   await askClearance(db, p, rows[0].id, i.displayName, i.capabilities, []);
   const account = await createAccount(p.tenantId, i.email, i.displayName);
   if (account.subject) await db.query("update people set identity_subject = $2 where id = $1", [rows[0].id, account.subject]);
@@ -67,14 +70,15 @@ const invite = action(z.object({ email, ...personInput }), async ({ p, db, audit
 const update = action(z.object({ id: z.uuid(), ...personInput, active: z.boolean() }), async ({ p, db, audit }, i) => {
   need(p, "admin.manage");
   needRecentSignIn(p);
+  inOrder(i);
   const before = (await db.query("select * from people where id = $1 for update", [i.id])).rows[0];
   if (!before) throw notFoundError("That person");
   if (i.id === p.id && (!i.active || i.role !== "administrator")) throw new HttpError(409, "You cannot remove your own administrator access. Ask another administrator.");
   if (i.active && !before.active) await underLimit(db, p, "seat");
   const caps = await askClearance(db, p, i.id, i.displayName, i.capabilities, before.capabilities);
-  await db.query("update people set display_name = $2, job_title = $3, role = $4, capabilities = $5, site_ids = $6, active = $7, opted_out_on = $8, employee_no = $9 where id = $1", [i.id, i.displayName, i.jobTitle, i.role, caps, i.siteIds, i.active, i.optedOutOn ?? null, i.employeeNo]);
+  await db.query("update people set display_name = $2, job_title = $3, role = $4, capabilities = $5, site_ids = $6, active = $7, opted_out_on = $8, employee_no = $9, team = $10, starts_on = $11, ends_on = $12 where id = $1", [i.id, i.displayName, i.jobTitle, i.role, caps, i.siteIds, i.active, i.optedOutOn ?? null, i.employeeNo, i.team, i.startsOn ?? null, i.endsOn ?? null]);
   if (!i.active) await db.query("delete from push_subscriptions where person_id = $1", [i.id]);
-  if (before.active && !i.active) for (const s of (await db.query("select distinct site_id from shifts where person_id = $1 and status = 'scheduled' and starts_at > now()", [i.id])).rows) await notify(db, p.organisationId, (await peopleCovering(db, s.site_id, ["supervisor"])).filter((x) => x !== p.id), { title: "Shifts need cover: someone has left", body: i.displayName, href: `/office/people/${i.id}` });
+  if (before.active && !i.active) for (const s of (await db.query("select distinct site_id from shifts where person_id = $1 and status in ('draft', 'scheduled') and starts_at > now()", [i.id])).rows) await notify(db, p.organisationId, (await peopleCovering(db, s.site_id, ["supervisor"])).filter((x) => x !== p.id), { title: "Shifts need cover: someone has left", body: i.displayName, href: `/office/people/${i.id}` });
   if (before.active !== i.active && before.identity_subject) await setAccountDisabled(p.tenantId, before.identity_subject, !i.active);
   await audit("person.changed", { type: "person", id: i.id }, { before: { role: before.role, capabilities: before.capabilities, sites: before.site_ids, active: before.active }, after: { role: i.role, capabilities: caps, sites: i.siteIds, active: i.active } });
 });
@@ -101,7 +105,7 @@ const revoke = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id 
   await db.query("update support_grants set revoked_at = now() where id = $1 and revoked_at is null", [id]);
   await audit("support.revoked", { type: "support", id });
 });
-const settings = action(z.object({ controlPhone: z.string().trim().regex(/^[+0-9 ()-]{0,24}$/, "Enter a phone number"), escalateMinutes: z.coerce.number().int().min(1).max(60).default(10), assistMinutes: z.coerce.number().int().min(1).max(15).default(2), permanentPresence: z.boolean().default(false),
+const settings = action(z.object({ controlPhone: z.string().trim().regex(/^[+0-9 ()-]{0,24}$/, "Enter a phone number"), escalateMinutes: z.coerce.number().int().min(1).max(60).default(10), assistMinutes: z.coerce.number().int().min(1).max(15).default(2), permanentPresence: z.boolean().default(false), maxShiftHours: z.coerce.number().min(4).max(24).default(13), lateMinutes: z.coerce.number().int().min(0).max(60).default(5),
   quietHours: z.boolean().default(true), region: z.enum(regions.map(([r]) => r) as [string, ...string[]]).default("england-and-wales"), nightFrom: z.iso.time({ precision: -1 }).default("23:00"), nightTo: z.iso.time({ precision: -1 }).default("06:00"),
   extraHolidays: z.string().trim().default("").transform((v, ctx) => { const days = v.split(/[\s,]+/).filter(Boolean); if (days.some((d) => !z.iso.date().safeParse(d).success)) { ctx.addIssue({ code: "custom", message: "Write each date as 2027-06-14" }); return z.NEVER; } return days; }) }), async ({ p, db, audit }, i) => {
   need(p, "admin.manage");
@@ -118,7 +122,7 @@ const retryMessages = action(z.object({}), async ({ p, db, audit }) => {
 /** What someone still has, or still has to do, before they leave. */
 export const outstanding = (p: Principal, id: string) => inTenant(p, async ({ db }) => ({
   items: (await db.query("select id, kind, title from items where person_id = $1 and ((kind = 'equipment' and status = 'issued') or (kind = 'key' and status = 'out') or (kind = 'task' and status = 'open')) order by kind, title", [id])).rows as { id: string; kind: string; title: string }[],
-  shifts: (await db.query("select h.id, h.starts_at, s.name as site from shifts h join sites s on s.id = h.site_id where h.person_id = $1 and h.status = 'scheduled' and h.starts_at > now() order by h.starts_at limit 50", [id])).rows as { id: string; starts_at: Date; site: string }[],
+  shifts: (await db.query("select h.id, h.starts_at, s.name as site from shifts h join sites s on s.id = h.site_id where h.person_id = $1 and h.status in ('draft', 'scheduled') and h.starts_at > now() order by h.starts_at limit 50", [id])).rows as { id: string; starts_at: Date; site: string }[],
 }));
 export const adminActions = { "org.settings": settings, "person.invite": invite, "person.update": update, "clearance.decide": clearance, "messages.retry": retryMessages, "site.save": site, "support.grant": grant, "support.revoke": revoke };
 

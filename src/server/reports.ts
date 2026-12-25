@@ -20,7 +20,7 @@ export async function siteReport(db: PoolClient, siteId: string, from: string, t
   const one = async (sql: string) => (await db.query(sql, [siteId, a, b])).rows[0];
   const site = (await db.query("select name from sites where id = $1", [siteId])).rows[0];
   if (!site) throw new HttpError(400, "Choose a site");
-  const shifts = await one("select count(*) filter (where status <> 'cancelled')::int as n, count(*) filter (where status = 'missed')::int as missed, coalesce(sum(worked_minutes), 0)::int as minutes from shifts where site_id = $1 and starts_at >= $2 and starts_at < $3");
+  const shifts = await one("select count(*) filter (where status not in ('draft', 'cancelled'))::int as n, count(*) filter (where status = 'missed')::int as missed, coalesce(sum(worked_minutes), 0)::int as minutes from shifts where site_id = $1 and starts_at >= $2 and starts_at < $3");
   const patrol = await one("select count(*)::int as n, count(distinct checkpoint_id)::int as points from patrol_scans where site_id = $1 and scanned_at >= $2 and scanned_at < $3");
   const checks = await one("select count(*) filter (where a.action = 'lone_worker.checked_in')::int as made, count(*) filter (where a.action = 'lone_worker.overdue')::int as missed from audit_events a join records r on r.id = a.target_id where r.site_id = $1 and a.created_at >= $2 and a.created_at < $3");
   const types = (await db.query("select type, count(*)::int as n from records where site_id = $1 and occurred_at >= $2 and occurred_at < $3 and sensitivity = 'standard' and type in ('incident', 'occurrence', 'form_submission', 'assistance_request') and status not in ('draft', 'rejected') group by type order by n desc", [siteId, a, b])).rows;
@@ -55,7 +55,7 @@ export const delivery = (p: Principal, from: string, to: string) => inTenant(p, 
     const own = contracts.filter((c) => c.site_id === siteId).map((c) => { const first = String(c.data.startsOn) > from ? String(c.data.startsOn) : from, last = c.ends && c.ends < to ? c.ends : to; return { ...c, days: Math.max(0, (Date.parse(last) - Date.parse(first)) / 86_400_000 + 1) }; }).filter((c) => c.days);
     if (!own.length) continue;
     const weekly = (key: string) => own.reduce((n, c) => n + (Number(c.data[key] ?? 0) * c.days) / 7, 0), one = own.length === 1 ? own[0].data : null;
-    const w = (await db.query("select coalesce(sum(extract(epoch from ends_at - starts_at) / 60 - break_minutes) filter (where status <> 'cancelled'), 0)::int as planned, coalesce(sum(worked_minutes) filter (where status in ('finished', 'approved', 'paid')), 0)::int as done, count(*) filter (where status in ('on', 'finished', 'approved', 'paid'))::int as filled, count(*) filter (where status <> 'cancelled' and starts_at < now())::int as due from shifts where site_id = $1 and starts_at >= $2 and starts_at < $3", [siteId, a, b])).rows[0];
+    const w = (await db.query("select coalesce(sum(extract(epoch from ends_at - starts_at) / 60 - break_minutes) filter (where status not in ('draft', 'cancelled')), 0)::int as planned, coalesce(sum(worked_minutes) filter (where status in ('finished', 'approved', 'paid')), 0)::int as done, count(*) filter (where status in ('on', 'finished', 'approved', 'paid'))::int as filled, count(*) filter (where status not in ('draft', 'cancelled') and starts_at < now())::int as due from shifts where site_id = $1 and starts_at >= $2 and starts_at < $3", [siteId, a, b])).rows[0];
     const visits = (await db.query("select count(*)::int as n from patrol_scans where site_id = $1 and scanned_at >= $2 and scanned_at < $3", [siteId, a, b])).rows[0].n;
     out.push({ site: own[0].site, siteId, client: [...new Set(own.map((c) => String(c.data.client)))].join(", "), contracted: Math.round(weekly("weeklyHours") * 60), planned: w.planned, delivered: w.done, filled: w.due ? Math.floor((Math.min(w.filled, w.due) / w.due) * 1000) / 10 : null, fillTarget: one?.fillTarget ? Number(one.fillTarget) : null, visits, visitTarget: weekly("patrolTarget") ? Math.round(weekly("patrolTarget")) : null, chargePence: one?.chargeRate ? amountForMinutes(w.done, poundsToPence(String(one.chargeRate), "Charge rate")) : null });
   }
@@ -96,7 +96,7 @@ export async function prepareReports(db: PoolClient, org: string, today = localP
 
 /** Spreadsheet exports. Each one is recorded, because it takes data out of the platform's control. */
 export const exportCsv = (p: Principal, what: string, from: string, to: string) => inTenant(p, async ({ db, audit }): Promise<string> => {
-  need(p, what === "audit" ? "admin.manage" : "reports.read");
+  need(p, what === "audit" ? "admin.manage" : what === "rota" ? "workforce.manage" : "reports.read");
   const [a, b] = span(from, to);
   let csv: string;
   if (what === "records") {
@@ -104,8 +104,11 @@ export const exportCsv = (p: Principal, what: string, from: string, to: string) 
     const { rows } = await db.query(`select r.reference, r.type, r.title, r.status, r.priority, s.name as site, x.display_name as author, r.occurred_at, r.version from records r join people x on x.id = r.author_id left join sites s on s.id = r.site_id where r.occurred_at >= $1 and r.occurred_at < $2 and ${v.sql} order by r.occurred_at`, [a, b, ...v.params]);
     csv = toCsv(["Reference", "Type", "Title", "Status", "Priority", "Site", "Author", "Occurred at", "Version"], rows.map((r) => [r.reference, typeDef(r.type).label, r.title, r.status, r.priority, r.site, r.author, r.occurred_at, r.version]));
   } else if (what === "hours") {
-    const { rows } = await db.query("select x.display_name as who, s.name as site, h.* from shifts h join people x on x.id = h.person_id join sites s on s.id = h.site_id where h.starts_at >= $1 and h.starts_at < $2 and h.site_id = any($3::uuid[]) order by h.starts_at", [a, b, p.siteIds]);
+    const { rows } = await db.query("select x.display_name as who, s.name as site, h.* from shifts h join people x on x.id = h.person_id join sites s on s.id = h.site_id where h.status <> 'draft' and h.starts_at >= $1 and h.starts_at < $2 and h.site_id = any($3::uuid[]) order by h.starts_at", [a, b, p.siteIds]);
     csv = toCsv(["Person", "Site", "Planned start", "Planned end", "Started", "Finished", "Worked minutes", "Overtime", "Status"], rows.map((r) => [r.who, r.site, r.starts_at, r.ends_at, r.started_at, r.finished_at, r.worked_minutes, r.overtime ? "Yes" : "No", r.status]));
+  } else if (what === "rota") {
+    const { rows } = await db.query("select coalesce(x.display_name, 'Open shift') as who, coalesce(x.employee_no, '') as number, coalesce(x.team, '') as team, s.name as site, a.status as answer, h.* from shifts h left join people x on x.id = h.person_id join sites s on s.id = h.site_id left join shift_assignments a on a.shift_id = h.id and a.status in ('assigned', 'accepted') where h.starts_at >= $1 and h.starts_at < $2 and h.site_id = any($3::uuid[]) order by h.starts_at, s.name, x.display_name", [a, b, p.siteIds]);
+    csv = toCsv(["Person", "Payroll number", "Team", "Site", "Date", "Start", "End", "Unpaid break (minutes)", "Paid hours", "Type", "Role", "Overtime", "Status", "Confirmed"], rows.map((r) => { const s = localParts(r.starts_at), e = localParts(r.ends_at); return [r.who, r.number, r.team, r.site, s.date, s.time, e.time, r.break_minutes, Math.round(((r.ends_at - r.starts_at) / 60_000 - r.break_minutes) / 0.6) / 100, r.kind, r.role, r.overtime ? "Yes" : "No", r.status, r.answer === "accepted" ? "Yes" : "No"]; }));
   } else if (what === "audit") {
     const { rows } = await db.query("select a.created_at, x.display_name as who, a.action, a.target_type, a.target_id, a.detail from audit_events a left join people x on x.id = a.actor_id where a.created_at >= $1 and a.created_at < $2 order by a.id", [a, b]);
     csv = toCsv(["When", "Who", "Action", "On", "Id", "Detail"], rows.map((r) => [r.created_at, r.who ?? "System", r.action, r.target_type, r.target_id, JSON.stringify(r.detail)]));

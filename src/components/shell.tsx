@@ -29,7 +29,7 @@ export async function Shell({ p, children }: { p: Principal; children: ReactNode
   const sections: Section[] = [
     { id: "live", label: "Live", tabs: [...on(live, { href: "/control", label: "Live board" }), { href: "/office", label: "To do" }, records("incident", "Incidents"), records("assistance_request", "Assistance"), records("lone_worker_check", "Lone worker"), ...on(live, records("handover", "Handovers")), { href: "/office/records", label: "All records" }] },
     { id: "people", label: "People", tabs: [{ href: "/office/people", label: "People" }, ...kinds("People")] },
-    { id: "shifts", label: "Shifts", tabs: [{ href: "/office/shifts", label: "Shifts" }] },
+    { id: "shifts", label: "Shifts", tabs: p.can("workforce.manage") ? [{ href: "/office/shifts", label: "Rota" }, { href: "/office/shifts/build", label: "Build a rota" }, { href: "/office/shifts/open", label: "Open shifts and swaps" }, { href: "/office/shifts/coverage", label: "Coverage" }, { href: "/office/shifts/attendance", label: "Attendance" }, { href: "/office/shifts/problems", label: "Exceptions" }, { href: "/office/shifts/setup", label: "Templates" }] : [{ href: "/office/shifts", label: "Shifts" }] },
     { id: "operations", label: "Operations", tabs: [...kinds("Operations"), ...on(p.can("ops.manage"), { href: "/office/patrol-tags", label: "Patrol tags" })] },
     { id: "compliance", label: "Compliance", tabs: [...on(p.can("compliance.manage") && p.has("compliance"), { href: "/office/readiness", label: "Readiness" }), ...kinds("Compliance")] },
     { id: "messages", label: "Messages", tabs: [{ href: "/office/messages", label: "Messages", count: n.chat }, { href: "/office/notifications", label: "Notifications", count: n.notes }] },

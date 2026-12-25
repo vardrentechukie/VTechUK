@@ -5,6 +5,7 @@ import type { RegisterKindDef } from "@/domain/register-kinds";
 const states: Record<string, [string, string]> = {
   draft: ["Draft", ""], pending: ["Waiting for review", "warn"], active: ["Active", "good"], overdue: ["Overdue", "bad"], approved: ["Approved", "good"], rejected: ["Sent back", "warn"], resolved: ["Resolved", "good"], locked: ["Locked", "final"], archived: ["Archived", ""], failed: ["Failed", "bad"],
   scheduled: ["Planned", ""], on: ["On shift", "good"], finished: ["Hours to approve", "warn"], paid: ["Paid", "final"], missed: ["Not started", "bad"], cancelled: ["Cancelled", ""],
+  open: ["Open", "warn"], accepted: ["Confirmed", "good"], unanswered: ["Not confirmed", "warn"], offered: ["On offer", "warn"], agreed: ["Needs a decision", "warn"], withdrawn: ["Withdrawn", ""],
   published: ["Published", "good"], retired: ["Retired", ""], verified: ["Verified", "good"], requested: ["Waiting for a decision", "warn"], refused: ["Refused", ""], revoked: ["Revoked", ""], suspended: ["Suspended", "bad"], serious: ["Serious", "warn"],
 };
 export const State = ({ is, kind }: { is: RecordStatus | string; kind?: RegisterKindDef }) => {
