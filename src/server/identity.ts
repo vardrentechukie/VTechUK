@@ -2,7 +2,7 @@ import "server-only";
 import { getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { HttpError } from "./errors";
-import { allowGoogle } from "./google";
+import { allowGoogle, type GooglePerson } from "./google";
 
 /** Development sign-in exists only outside production builds, and only when switched on. */
 export const devMode = () => process.env.AUTH_MODE === "dev" && process.env.NODE_ENV !== "production";
@@ -55,6 +55,20 @@ export async function readSession(cookie: string): Promise<SessionClaims | null>
   }
 }
 export const devSession = (org: string | null, email: string) => `dev.${Buffer.from(JSON.stringify({ org, email: email.toLowerCase(), at: Math.floor(Date.now() / 1000) })).toString("base64url")}`;
+
+/** Ties a proven Google address to the account of the person who was invited with it. `subject` is null for platform staff, who are found by email. */
+export async function joinGoogle(tenantId: string | null, subject: string | null, who: GooglePerson): Promise<void> {
+  const auth = authFor(tenantId), missing = (error: { code?: string }) => { if (error.code === "auth/user-not-found") return null; throw error; };
+  const user = await (subject ? auth.getUser(subject) : auth.getUserByEmail(who.email)).catch(missing);
+  if (!user) throw new HttpError(403, "Use the link in your invitation email first, then sign in.");
+  const linked = user.providerData.find((x) => x.providerId === "google.com");
+  if (linked?.uid === who.sub) return;
+  // An empty account left by an earlier try holds the same Google identity. Nobody invited it, so it goes.
+  const stray = await auth.getUserByProviderUid("google.com", who.sub).catch(missing);
+  if (stray && stray.uid !== user.uid) await auth.deleteUser(stray.uid);
+  if (linked) await auth.updateUser(user.uid, { providersToUnlink: ["google.com"] });
+  await auth.updateUser(user.uid, { emailVerified: true, providerToLink: { providerId: "google.com", uid: who.sub, email: who.email } });
+}
 
 /** Creates the sign-in for an invited person and returns a single-use link for choosing a password. Nobody ever sees a password. */
 export async function createAccount(tenantId: string | null, email: string, displayName: string): Promise<{ subject: string | null; link: string }> {

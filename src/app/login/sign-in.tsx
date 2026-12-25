@@ -66,8 +66,10 @@ export function SignIn({ config, dev, platform, next }: { config: PublicConfig; 
   /** Google proves who they are. Vardren still decides whether they work here, and still asks for the authenticator code where the role needs it. */
   const google = (credential: string) => attempt(async () => {
     if (!platform && !org.trim()) { document.getElementById("org")?.focus(); throw new Error("Enter your organisation code first, then choose Google again."); }
+    const joined = await post<{ tenant: string | null }>("/api/session/google", { org: platform ? null : org.trim(), credential });
+    if (!joined.ok) throw new Error(joined.error);
     const { sdk, auth: a } = await firebase();
-    await pointAtTenant(a);
+    a.tenantId = joined.data.tenant;
     const { user } = await sdk.signInWithCredential(a, sdk.GoogleAuthProvider.credential(credential));
     await open({ idToken: await user.getIdToken() }, user);
   });

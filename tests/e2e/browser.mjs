@@ -52,12 +52,14 @@ if (process.env.GOOGLE_CLIENT_ID) await step("Google sign-in: only people alread
   // Google's button is replaced by one that answers at once. The emulator reads the answer as Identity Platform would.
   const enter = async (email, org = "harbour") => {
     const c = await browser.newContext({ viewport: phone, baseURL: base }), p = await c.newPage();
-    await p.route("https://accounts.google.com/gsi/client", (r) => r.fulfill({ contentType: "text/javascript", body: `window.google={accounts:{id:{initialize(o){this.cb=o.callback},renderButton(at){const b=document.createElement("button");b.type="button";b.textContent="Google stand-in";b.onclick=()=>this.cb({credential:${JSON.stringify(JSON.stringify({ sub: `g-${email}`, email, email_verified: true, iss: "", aud: "", exp: 0, iat: 0 }))}});at.append(b)}}}}` }));
+    await p.route("https://accounts.google.com/gsi/client", (r) => r.fulfill({ contentType: "text/javascript", body: `window.google={accounts:{id:{initialize(o){this.cb=o.callback},renderButton(at){const b=document.createElement("button");b.type="button";b.textContent="Google stand-in";b.onclick=()=>this.cb({credential:${JSON.stringify(JSON.stringify({ sub: `g-${email}`, email, email_verified: true, hd: "example", iss: "", aud: "", exp: 0, iat: 0 }))}});at.append(b)}}}}` }));
     await p.goto("/login"); if (org) await p.fill("#org", org); await p.click("text=Google stand-in"); return { c, p };
   };
   const none = await enter("ewa@harbour.example", ""); await none.p.waitForSelector("text=Enter your organisation code first"); await none.c.close();
   const stranger = await enter("stranger@gmail.example"); await stranger.p.waitForSelector(".note.bad"); assert.match(stranger.p.url(), /login/); await stranger.c.close();
   const wrong = await enter("ewa@harbour.example", "northfield"); await wrong.p.waitForSelector(".note.bad"); assert.match(wrong.p.url(), /login/); await wrong.c.close();
+  const direct = async (x) => (await fetch(`${base}/api/session/google`, { method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ org: "harbour", credential: JSON.stringify({ sub: "x", email: "ewa@harbour.example", email_verified: true, hd: "example", ...x }) }) })).status;
+  assert.deepEqual([await direct({ email_verified: false }), await direct({ hd: undefined }), await direct({ email: "alan@northfield.example" }), await direct({ sub: "" })], [403, 403, 403, 401]);
   const ewa = await enter("ewa@harbour.example"); await ewa.p.waitForURL(/field/, { timeout: 15000 }); await ewa.p.waitForSelector("text=Hi Ewa"); await ewa.c.close();
 });
 await step("covering part of a picture: nothing can be marked before it has loaded, and the copy really is black there", async () => {
