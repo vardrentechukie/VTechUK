@@ -1,6 +1,8 @@
 import "server-only";
+import { createHash, randomBytes } from "node:crypto";
 import { getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
+import { appPool, withTenant } from "./db";
 import { HttpError } from "./errors";
 import { allowGoogle, serviceToken, type GooglePerson } from "./google";
 
@@ -30,10 +32,44 @@ function claimedTenant(jwt: string): string | null {
   }
 }
 
+/**
+ * Company sessions are kept here, because Google answers UNSUPPORTED_TENANT_OPERATION when asked for a session cookie for a tenant's account.
+ * Its emulator does not, so tests alone will not show it. The cookie names the organisation, so that row security can find the row.
+ */
+const ownCookie = /^own\.([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/;
+const hashed = (secret: string) => createHash("sha256").update(secret).digest("hex");
+async function keepSession(claims: { uid: string; email?: string; email_verified?: boolean; auth_time: number; firebase: { sign_in_second_factor?: string } }, tenantId: string): Promise<string> {
+  const org = (await appPool().query("select id from organisation_for_tenant($1)", [tenantId])).rows[0]?.id as string | undefined;
+  if (!org) throw new HttpError(403, "This account cannot use Vardren. Ask your administrator.");
+  const secret = randomBytes(32).toString("base64url");
+  await withTenant(org, async (db) => {
+    await db.query("delete from company_sessions where expires_at < now()");
+    await db.query("insert into company_sessions (token_hash, organisation_id, tenant_id, subject, email, email_verified, second_factor, auth_time, expires_at) values ($1, $2, $3, $4, $5, $6, $7, $8, now() + make_interval(hours => $9))",
+      [hashed(secret), org, tenantId, claims.uid, (claims.email ?? "").toLowerCase(), claims.email_verified === true, Boolean(claims.firebase.sign_in_second_factor), claims.auth_time, sessionHours]);
+  });
+  return `own.${org}.${secret}`;
+}
+async function keptSession(cookie: string): Promise<SessionClaims | null> {
+  const [, org, secret] = ownCookie.exec(cookie) ?? [];
+  if (!org) return null;
+  const s = await withTenant(org, async (db) => (await db.query("select * from company_sessions where token_hash = $1 and expires_at > now()", [hashed(secret)])).rows[0]);
+  if (!s) return null;
+  // The same check Google's library makes on its own cookies: switched off, or signed out everywhere since.
+  const user = await authFor(s.tenant_id).getUser(s.subject).catch((error: { code?: string }) => { if (error.code === "auth/user-not-found") return null; throw error; });
+  if (!user || user.disabled || (user.tokensValidAfterTime && Number(s.auth_time) * 1000 < Date.parse(user.tokensValidAfterTime))) return null;
+  return { subject: s.subject, email: s.email, tenantId: s.tenant_id, emailVerified: s.email_verified, authTime: Number(s.auth_time), secondFactor: s.second_factor };
+}
+/** Signing out ends the session itself, so a copy of the cookie is worth nothing. */
+export async function endSession(cookie: string): Promise<void> {
+  const [, org, secret] = ownCookie.exec(cookie) ?? [];
+  if (org) await withTenant(org, (db) => db.query("delete from company_sessions where token_hash = $1", [hashed(secret)]));
+}
+
 export async function openSession(idToken: string): Promise<string> {
-  const auth = authFor(claimedTenant(idToken));
+  const tenantId = claimedTenant(idToken), auth = authFor(tenantId);
   const claims = await auth.verifyIdToken(idToken, true);
   if (Date.now() / 1000 - claims.auth_time > 300) throw new HttpError(401, "Sign in again");
+  if (tenantId) return keepSession(claims, tenantId);
   return auth.createSessionCookie(idToken, { expiresIn: sessionHours * 3_600_000 });
 }
 
@@ -47,6 +83,7 @@ export async function readSession(cookie: string): Promise<SessionClaims | null>
       return null;
     }
   }
+  if (cookie.startsWith("own.")) return keptSession(cookie);
   try {
     const c = await authFor(claimedTenant(cookie)).verifySessionCookie(cookie, true);
     return { subject: c.uid, email: (c.email ?? "").toLowerCase(), tenantId: c.firebase.tenant ?? null, emailVerified: c.email_verified === true, authTime: c.auth_time, secondFactor: Boolean(c.firebase.sign_in_second_factor) };
