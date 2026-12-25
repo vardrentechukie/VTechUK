@@ -1,6 +1,6 @@
 # Vardren on Google Cloud
 
-A workforce and operations platform for UK security companies: a phone app for officers, an office workspace, a live control room, and a separate console for running the platform. One Next.js application, two Cloud Run services, Cloud SQL for PostgreSQL, Identity Platform, Cloud Storage and Cloud Scheduler, all in London.
+A workforce and operations platform for UK security companies: a phone app for officers, an office workspace, a live control room, and a separate console for running the platform. One Next.js application, two Cloud Run services, Cloud SQL for PostgreSQL, Cloud Storage and Cloud Scheduler, all in London.
 
 Design and decisions: [docs/design/system-design.md](docs/design/system-design.md). Going live: [infra/README.md](infra/README.md).
 
@@ -48,7 +48,7 @@ Open http://localhost:3000. Organisation `harbour`, and one of: `marcus@harbour.
 
 ## Rules
 
-- Who someone is comes from Identity Platform. What they may do comes from the database, on every request. Never from the browser.
+- Who someone is comes from Vardren's own sign-in (`docs/auth/sign-in.md`). What they may do comes from the database, on every request. Never from the browser.
 - Every tenant query runs inside `withTenant`. Row level security is the second lock, not the only one.
 - Nobody reviews, approves or shares their own work.
 - Colour comes from `tokens.css`. The screens use yellow, lavender, grey and black. Yellow always carries black text; red means act now.

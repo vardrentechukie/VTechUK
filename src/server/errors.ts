@@ -1,5 +1,5 @@
 export class HttpError extends Error {
-  constructor(readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 429 | 503, message: string, readonly extra: { code?: string; issues?: { path: string; message: string }[] } = {}) {
+  constructor(readonly status: 400 | 401 | 403 | 404 | 409 | 410 | 413 | 429 | 503, message: string, readonly extra: { code?: string; issues?: { path: string; message: string }[] } = {}) {
     super(message);
   }
 }

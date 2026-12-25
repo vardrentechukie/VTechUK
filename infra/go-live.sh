@@ -47,36 +47,18 @@ if ! have vtechuk-vapid-private || ! have vtechuk-vapid-public; then
 fi
 # Without a real key nothing can be emailed, but Vardren still runs. infra/email.sh sets the real one.
 have vtechuk-resend-key || keep vtechuk-resend-key not-set
-for s in vtechuk-vapid-private vtechuk-resend-key; do g secrets add-iam-policy-binding $s --member="serviceAccount:vtechuk-web@$P.iam.gserviceaccount.com" --role=roles/secretmanager.secretAccessor >/dev/null; done
+for pair in web:vtechuk-vapid-private web:vtechuk-resend-key platform:vtechuk-resend-key; do g secrets add-iam-policy-binding "${pair#*:}" --member="serviceAccount:vtechuk-${pair%%:*}@$P.iam.gserviceaccount.com" --role=roles/secretmanager.secretAccessor >/dev/null; done
 # Two settings that are not secret, kept here so that later deployments remember them. Set by infra/email.sh and infra/google.sh.
 remember() { [ -z "$2" ] || { have "$1" || g secrets create "$1" --replication-policy=user-managed --locations="$R" >/dev/null; printf '%s' "$2" | g secrets versions add "$1" --data-file=- >/dev/null; }; }
 recall() { if have "$1"; then g secrets versions access latest --secret="$1"; else printf none; fi; }
 remember vtechuk-mail-from "${MAIL_FROM:-}"; remember vtechuk-google-client-id "${GOOGLE_CLIENT_ID:-}"
 
-echo "8. Build and deploy. About ten minutes."
-TOKEN="$(gcloud auth print-access-token)"
-identity() { curl -sS --fail-with-body "$@" -H "Authorization: Bearer $TOKEN" -H "x-goog-user-project: $P" -H "content-type: application/json"; }
-CONFIG="$(identity "https://identitytoolkit.googleapis.com/admin/v2/projects/$P/config")"
-read -r KEY DOMAIN < <(node -e 'const c=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log((c.client?.apiKey||"none")+" "+(c.client?.firebaseSubdomain||process.argv[1])+".firebaseapp.com")' "$P" <<<"$CONFIG")
-if [ "$KEY" = none ]; then
-  # A public key that can only be used for signing in.
-  g services enable apikeys.googleapis.com
-  find_key() { g services api-keys list --filter='displayName=vtechuk-web' --format='value(name)' | head -1; }
-  [ -n "$(find_key)" ] || g services api-keys create --display-name=vtechuk-web --api-target=service=identitytoolkit.googleapis.com --api-target=service=securetoken.googleapis.com >/dev/null
-  KEY="$(g services api-keys get-key-string "$(find_key)" --format='value(keyString)')"
-fi
-g builds submit --config=cloudbuild.yaml --substitutions="_REGION=$R,_BEHIND_LB=$BEHIND_LB,_INGRESS=$INGRESS,_PUBLIC_URL=$PUBLIC_URL,_PLATFORM_URL=$PLATFORM_URL,_FIREBASE_WEB_API_KEY=$KEY,_FIREBASE_AUTH_DOMAIN=$DOMAIN,_MAIL_FROM=$(recall vtechuk-mail-from),_GOOGLE_CLIENT_ID=$(recall vtechuk-google-client-id),_VAPID_PUBLIC_KEY=$(g secrets versions access latest --secret=vtechuk-vapid-public)"
+echo "8. Build and deploy. About five minutes."
+g builds submit --config=cloudbuild.yaml --substitutions="_REGION=$R,_BEHIND_LB=$BEHIND_LB,_INGRESS=$INGRESS,_PUBLIC_URL=$PUBLIC_URL,_PLATFORM_URL=$PLATFORM_URL,_MAIL_FROM=$(recall vtechuk-mail-from),_GOOGLE_CLIENT_ID=$(recall vtechuk-google-client-id),_VAPID_PUBLIC_KEY=$(g secrets versions access latest --secret=vtechuk-vapid-public)"
 
 echo "9. First platform administrator and the scheduled jobs"
 g run jobs execute vtechuk-migrate --region="$R" --update-env-vars="FIRST_PLATFORM_ADMIN=$FIRST_PLATFORM_ADMIN" --wait
 infra/schedule.sh "$P"
-TOKEN="$(gcloud auth print-access-token)"
-FOUND="$(identity -X POST "https://identitytoolkit.googleapis.com/v1/projects/$P/accounts:lookup" -d "{\"email\":[\"$FIRST_PLATFORM_ADMIN\"]}")"
-if ! grep -q localId <<<"$FOUND"; then
-  identity -X POST "https://identitytoolkit.googleapis.com/v1/projects/$P/accounts" -d "{\"email\":\"$FIRST_PLATFORM_ADMIN\"}" >/dev/null
-  identity -X POST "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode" -d "{\"requestType\":\"PASSWORD_RESET\",\"email\":\"$FIRST_PLATFORM_ADMIN\",\"targetProjectId\":\"$P\"}" >/dev/null
-  MAILED=1
-fi
 
 echo; echo "Checking"
 for u in "$PUBLIC_URL" "$PLATFORM_URL"; do
@@ -84,7 +66,7 @@ for u in "$PUBLIC_URL" "$PLATFORM_URL"; do
   case "$code" in 200) echo "$u is working" ;; 403) echo "$u is refusing visitors. Your organisation's policy probably stops public websites. Nothing else is wrong." ;; *) echo "$u answered $code" ;; esac
 done
 echo "Vardren:  $PUBLIC_URL"; echo "Platform: $PLATFORM_URL"
-[ -z "${MAILED:-}" ] || echo "Google has emailed $FIRST_PLATFORM_ADMIN a link to choose a password for the platform console."
+echo "First time on the platform console? Go to $PLATFORM_URL, choose \"Forgotten it?\" and enter $FIRST_PLATFORM_ADMIN. The link is emailed to you."
 [ "$(recall vtechuk-mail-from)" != none ] || echo "Email is not set up yet: run infra/email.sh."
 [ "$(recall vtechuk-google-client-id)" != none ] || echo "Google sign-in is not set up yet: run infra/google.sh."
 [ -z "$WAITING" ] || echo "$A and $B do not answer yet, so the Google addresses are in use. Point both at $(g compute addresses describe vtechuk-ip --global --format='value(address)'), wait until https://$A opens, then run this again."

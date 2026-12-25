@@ -4,4 +4,4 @@
 - [Rostering](design/rostering.md): how the rota works, its rules and its limits.
 - [Module blueprint](design/module-blueprint.md): what is built, what differs and what is next.
 - [Going live](../infra/README.md)
-- `auth/`: Identity Platform notes carried over from the previous repository. Where they differ, `infra/setup.sh` is current.
+- [Sign-in](auth/sign-in.md): how accounts, authenticator codes and sessions work, and what to do when someone is locked out.

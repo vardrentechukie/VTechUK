@@ -26,12 +26,12 @@ The rest of this section is the same work step by step.
 
 ## Step by step
 
-1. **Create a project** with billing. In the console, switch on **Identity Platform** and note the web API key and auth domain.
+1. **Create a project** with billing.
 2. **Run** `FIRST_PLATFORM_ADMIN=you@… PUBLIC_URL=https://… infra/setup.sh vardren-tech-uk-518501` as an owner. It is safe to run again. Evidence files are kept for 7 years and cannot be deleted sooner.
 3. **Email**: verify your domain in Resend, then `infra/email.sh PROJECT_ID alerts@yourdomain`. It asks for the key without showing it and sends you a test. **Google sign-in**: `infra/google.sh PROJECT_ID CLIENT_ID`. Deploy after either.
 4. **Deploy** with `gcloud builds submit --config cloudbuild.yaml --project vardren-tech-uk-518501 --substitutions=_PUBLIC_URL=…,…`. It runs the checks, applies migrations, and deploys both services. Then make yourself the first platform administrator:
    - `gcloud run jobs execute vtechuk-migrate --region europe-west2 --update-env-vars FIRST_PLATFORM_ADMIN=you@… --wait`
-   - add the same email as a user in Identity Platform (outside any tenant) and use the password reset link it can send you, which also verifies the address.
+   - open the platform console, choose "Forgotten it?" and enter that email. The link that arrives lets you choose a password. Email must be set up first (`infra/email.sh`).
 5. **Schedule the jobs**: `infra/schedule.sh vardren-tech-uk-518501`. Until this is done, missed lone-worker check-ins are not raised.
 6. **Your own addresses** (optional): `infra/domain.sh vardren-tech-uk-518501 app.… platform.…`, point both names at the address it prints, and once they open run `infra/go-live.sh` again.
 7. **Create the first organisation** in the platform console. Its administrator is emailed an invitation. You can also set them a temporary password, which works for 24 hours.

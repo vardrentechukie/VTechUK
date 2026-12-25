@@ -1,5 +1,7 @@
 # Vardren on Google Cloud: system design
 
+> **Changed since this was written:** sign-in is Vardren's own, not Google Identity Platform. See [Sign-in](../auth/sign-in.md).
+
 Status: built, with the changes below. Written before the build, so where a later section differs from this list, the list is right.
 
 | Designed | Built | Why |
@@ -28,7 +30,7 @@ This document sets out a new system design for Vardren that deploys on Google Cl
 - The data, security and audit model.
 - Decisions that need Kyle's answer before any build starts.
 
-Source material: the product brief supplied with the request, `src/config/brand.ts`, `src/styles/tokens.css`, `docs/architecture/README.md`, `docs/auth/03-google-cloud-steps.md`, `docs/ui-redesign.md`, `src/config/suite/apps.ts`, and `.env.example` in the repository.
+Source material: the product brief supplied with the request, `src/config/brand.ts`, `src/styles/tokens.css`, `docs/architecture/README.md`, `infra/setup.sh`, `docs/ui-redesign.md`, `src/config/suite/apps.ts`, and `.env.example` in the repository.
 
 ---
 
@@ -249,7 +251,7 @@ Vertex AI (Gemini, europe-west2) ◄── Theo tool server (Cloud Run), user's 
 | Web app and API | **Cloud Run** (one container image, min instances 1 in production) | Single region `europe-west2` (London). Next.js runs as a container; no per-request cold starts for field users. |
 | Domain and TLS | **Cloud DNS, Global external Application Load Balancer, managed certificates** | Serves `vardren.co.uk`. Dev hosts are never added to the production domain list. |
 | Edge protection | **Cloud Armor** | Rate limits on sign-in, contact forms and invitations. Managed WAF rules. |
-| Sign-in and MFA | **Identity Platform with multi-tenancy** | One tenant per organisation. TOTP MFA enabled. Self sign-up and user deletion disabled by API. Sessions verified server-side. Follows the steps already written in `docs/auth/03-google-cloud-steps.md`. |
+| Sign-in and MFA | **Identity Platform with multi-tenancy** | One tenant per organisation. TOTP MFA enabled. Self sign-up and user deletion disabled by API. Sessions verified server-side. Follows the steps already written in `infra/setup.sh`. |
 | Database | **Cloud SQL for PostgreSQL 16+**, HA in `europe-west2`, private IP only | Point-in-time recovery on. Row-level security (section 9). Connections through the Cloud SQL connector with IAM authentication where possible. |
 | Files and evidence | **Cloud Storage** (`europe-west2`), uniform bucket-level access, **CMEK** through **Cloud KMS** | Retention policy on the evidence bucket; bucket lock on closed cases. Short-lived signed URLs only. SHA-256 computed on ingest and checked on every download. |
 | Secrets | **Secret Manager** | Runtime reads secrets through its service account. No service account key files anywhere. |
@@ -346,7 +348,7 @@ Platform staff never sign in as a company user. Support access is a time-limited
 
 **Phase A: foundations (weeks 1–3).** Three Google Cloud projects, Identity Platform tenants with TOTP, Cloud SQL with PITR, buckets with CMEK, Secret Manager, CI with Workload Identity Federation, Cloud Run hello-world deployed to dev, contrast tests for the palette.
 
-**Phase B: identity and tenancy (weeks 3–6).** Move sign-in to Identity Platform (steps in `docs/auth/03-google-cloud-steps.md`). Row-level security on the first tables. Two-company isolation tests against Cloud SQL.
+**Phase B: identity and tenancy (weeks 3–6).** Move sign-in to Identity Platform (steps in `infra/setup.sh`). Row-level security on the first tables. Two-company isolation tests against Cloud SQL.
 
 **Phase C: records and field (weeks 6–12).** Shared record header and lifecycle. Field shell with offline outbox. Incidents, notebook, lone-worker check-in, evidence upload with hashing. Background jobs on Cloud Scheduler.
 

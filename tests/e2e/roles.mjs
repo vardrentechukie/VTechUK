@@ -6,9 +6,12 @@ export const step = async (name, work) => { try { await work(); passed += 1; con
 export async function login(org, email) {
   const r = await fetch(`${base}/api/session`, { method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ dev: { org, email } }) });
   assert.equal(r.status, 200, `${email} signs in: ${await r.clone().text()}`);
-  const cookie = r.headers.get("set-cookie").split(";")[0];
+  return { ...as(r.headers.get("set-cookie").split(";")[0]), home: (await r.json()).home };
+}
+/** Someone who already has a cookie. */
+export function as(cookie) {
   const call = async (path, body, method = "POST", headers = {}) => { const x = await fetch(base + path, { method, redirect: "manual", headers: { cookie, origin: base, ...(body && !headers["content-type"] ? { "content-type": "application/json" } : {}), ...headers }, body: body && (headers["content-type"] ? body : JSON.stringify(body)) }); const text = await x.text(); let data; try { data = JSON.parse(text); } catch { data = text; } return { status: x.status, data, headers: x.headers }; };
-  return { cookie, call, act: (name, input) => call(`/api/act/${name}`, input), get: (path) => call(path, null, "GET"), home: (await r.json()).home };
+  return { cookie, call, act: (name, input) => call(`/api/act/${name}`, input), get: (path) => call(path, null, "GET") };
 }
 export const ok = (r, what = "") => { assert.equal(r.status, 200, `${what} ${r.status} ${JSON.stringify(r.data).slice(0, 300)}`); return r.data; };
 export const no = (r, status, match) => { assert.equal(r.status, status, JSON.stringify(r.data).slice(0, 300)); if (match) assert.match(JSON.stringify(r.data), match); };

@@ -1,5 +1,8 @@
 import "server-only";
+import { appPool, platformPool } from "./db";
 import { HttpError, errorResponse } from "./errors";
+import type { Outcome } from "./identity";
+import { keepCookie } from "./principal";
 
 /** Browsers send Origin with every write. It must be the address they are visiting. */
 export function sameOrigin(req: Request): void {
@@ -16,6 +19,21 @@ export async function readJson(req: Request, max = 100_000): Promise<unknown> {
 export function callerAddress(req: Request): string {
   const list = (req.headers.get("x-forwarded-for") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   return list.at(process.env.BEHIND_LOAD_BALANCER === "1" ? -2 : -1) ?? "unknown";
+}
+/** Each service counts attempts through its own database role. */
+export const limitPool = () => (process.env.SURFACE === "platform" ? platformPool() : appPool());
+/** Enough for someone to recognise their own phone in a list, and no more. */
+export function deviceOf(req: Request): string {
+  const ua = req.headers.get("user-agent") ?? "", find = (list: [RegExp, string][]) => list.find(([r]) => r.test(ua))?.[1];
+  const system = find([[/iPhone/, "iPhone"], [/iPad/, "iPad"], [/Android/, "Android"], [/Windows/, "Windows"], [/Mac OS X/, "Mac"], [/Linux/, "Linux"]]), browser = find([[/Edg\//, "Edge"], [/SamsungBrowser/, "Samsung Internet"], [/CriOS|Chrome\//, "Chrome"], [/FxiOS|Firefox\//, "Firefox"], [/Safari\//, "Safari"]]);
+  return [browser, system].filter(Boolean).join(" on ") || "Unknown device";
+}
+/** The session goes in a cookie that scripts cannot read. It is never in the reply. */
+export async function answer(o: Outcome) {
+  if (!("cookie" in o)) return o;
+  const { cookie, ...rest } = o;
+  await keepCookie(cookie);
+  return rest;
 }
 type Handler<C> = (req: Request, context: C) => Promise<Response | object | void>;
 export const route = <C>(handler: Handler<C>, write = false) => async (req: Request, context: C): Promise<Response> => {

@@ -33,6 +33,12 @@ try {
   if (process.env.FIRST_PLATFORM_ADMIN) {
     await client.query("insert into platform_admins (email) values (lower($1)) on conflict do nothing", [process.env.FIRST_PLATFORM_ADMIN]);
   }
+  // For Vardren staff who lost their phone and their recovery codes. They still need their password, and set a new app up at the next sign-in.
+  if (process.env.RESET_PLATFORM_MFA) {
+    const who = process.env.RESET_PLATFORM_MFA.toLowerCase(), done = await client.query("update platform_logins set totp_secret = null, totp_on_at = null, recovery = '{}' where email = $1", [who]);
+    await client.query("delete from platform_sessions where email = $1", [who]);
+    await client.query("insert into platform_audit (actor, action, detail) values ('database owner', 'mfa.reset', $1)", [JSON.stringify({ email: who, found: done.rowCount })]);
+  }
   console.log("schema is up to date");
 } catch (error) {
   await client.query("rollback").catch(() => {});

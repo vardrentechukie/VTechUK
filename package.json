@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test --experimental-strip-types tests/*.test.mjs",
     "test:db": "node --experimental-transform-types --no-warnings --test tests/db/*.test.mjs",
-    "test:e2e": "node tests/e2e/run.mjs && node tests/e2e/roster.mjs",
+    "test:e2e": "node tests/e2e/run.mjs && node tests/e2e/roster.mjs && node tests/e2e/auth.mjs",
     "db:migrate": "node scripts/migrate.mjs",
     "db:seed:dev": "node scripts/seed-dev.mjs"
   },
@@ -23,8 +23,6 @@
     "@google-cloud/storage": "^9.1.0",
     "@google/genai": "^3.12.0",
     "@noble/hashes": "^2.5.1",
-    "firebase": "^12.0.0",
-    "firebase-admin": "^14.7.0",
     "google-auth-library": "^11.4.1",
     "idb": "^8.0.4",
     "jsqr": "^1.4.0",

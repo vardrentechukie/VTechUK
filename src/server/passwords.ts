@@ -1,82 +1,72 @@
 import "server-only";
-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { cookies } from "next/headers";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { action, writeAudit } from "./action";
-import { appPool, platformPool, withTenant } from "./db";
+import { platformPool, withTenant } from "./db";
 import { HttpError, notFoundError } from "./errors";
-import { passwordChangedAt, setPassword, signedInBefore, type SessionClaims } from "./identity";
-import { needRecentSignIn, sessionCookie, type PlatformAdmin } from "./principal";
+import { changePassword, clearSecondFactor, confirmApp, endMine, freshCodes, prepareTemporary, removeApp, setTemporaryPassword, startApp, temporaryHours, type Me } from "./identity";
+import { dropCookie, needRecentSignIn, type PlatformAdmin, type Principal } from "./principal";
 
-/** How long a password chosen by someone else works for. */
-export const temporaryHours = 24;
-export const newPassword = z.string().min(12, "Use at least 12 characters").max(128, "Use 128 characters or fewer").refine((x) => x === x.trim(), "Take out the space at the start or end").refine((x) => new Set(x).size > 4, "Use a less repetitive password");
-
-const scramble = (password: string, salt: string) => scryptSync(password.normalize("NFKC"), salt, 32);
-const hashOf = (password: string) => { const salt = randomBytes(16).toString("hex"); return `${salt}:${scramble(password, salt).toString("hex")}`; };
-const matches = (password: string, stored: string) => { const [salt, hash] = stored.split(":"); return timingSafeEqual(scramble(password, salt), Buffer.from(hash, "hex")); };
-
-/** Starts the clock. The password itself is already with the sign-in service and is not kept here. */
-export async function startClock(db: PoolClient, org: string, tenant: string | null, person: { id: string; subject: string | null }, password: string, by: string) {
-  await db.query(`insert into temporary_passwords (person_id, organisation_id, issued_ms, due_at, hash, set_by) values ($1, $2, $3, now() + make_interval(hours => $4), $5, $6)
-    on conflict (person_id) do update set issued_ms = excluded.issued_ms, due_at = excluded.due_at, hash = excluded.hash, set_by = excluded.set_by, created_at = now()`, [person.id, org, person.subject ? await passwordChangedAt(tenant, person.subject) : 0, temporaryHours, hashOf(password), by]);
-  await writeAudit(db, org, null, "password.temporary_set", { type: "person", id: person.id }, { by: "Vardren platform", hours: temporaryHours });
-}
-
-/** Runs at each sign-in. Someone who used an emailed link has already chosen their own password, so the clock stops. Otherwise it may have run out. */
-export async function checkClock(claims: SessionClaims): Promise<void> {
-  if (!claims.tenantId) return;
-  const dev = claims.tenantId.startsWith("dev:"), org = (await appPool().query(dev ? "select id from organisation_for_slug($1)" : "select id from organisation_for_tenant($1)", [dev ? claims.tenantId.slice(4) : claims.tenantId])).rows[0]?.id as string | undefined;
-  if (!org) return;
-  const over = await withTenant(org, async (db) => {
-    const t = (await db.query(`select t.person_id, t.issued_ms, t.due_at <= now() as over from temporary_passwords t join people x on x.id = t.person_id where ${dev ? "x.email" : "x.identity_subject"} = $1`, [dev ? claims.email : claims.subject])).rows[0];
-    if (!t) return false;
-    if (!dev && (await passwordChangedAt(claims.tenantId, claims.subject)) > Number(t.issued_ms)) {
-      await db.query("delete from temporary_passwords where person_id = $1", [t.person_id]);
-      await writeAudit(db, org, t.person_id, "password.changed", { type: "person", id: t.person_id }, { by: "email link" });
-      return false;
-    }
-    return t.over as boolean;
-  });
-  if (over) throw new HttpError(403, "Your temporary password has run out. Choose “Forgotten it?” to get a link by email, or ask Vardren for a new one.", { code: "password-expired" });
-}
-
-const change = action(z.object({ password: newPassword, again: z.string().max(200) }), async ({ p, db, audit }, i) => {
-  needRecentSignIn(p);
+export const meOf = (p: Principal): Me => ({ realm: p.organisationId, who: p.id, session: p.session });
+export const meOfPlatform = (a: PlatformAdmin): Me => ({ realm: "platform", who: a.email, session: a.session });
+const none = z.object({}), text = (max: number) => z.string().max(max);
+const typed = { password: z.object({ current: text(1000).default(""), password: text(1000), again: text(1000) }), confirm: z.object({ token: text(120), code: z.string().trim().min(1, "Enter the code").max(40) }), end: z.object({ id: z.uuid().nullable().default(null) }) };
+async function newOne(me: Me, i: z.output<typeof typed.password>) {
   if (i.password !== i.again) throw new HttpError(400, "The two passwords are different", { issues: [{ path: "again", message: "The two passwords are different" }] });
-  const t = (await db.query("select t.hash, x.identity_subject from temporary_passwords t join people x on x.id = t.person_id where t.person_id = $1 for update of t", [p.id])).rows[0];
-  if (!t) throw new HttpError(409, "You have already chosen your own password. To change it, use “Forgotten it?” on the sign-in page.");
-  if (matches(i.password, t.hash)) throw new HttpError(400, "Choose a different password from the temporary one", { issues: [{ path: "password", message: "Choose a different password from the temporary one" }] });
-  await db.query("delete from temporary_passwords where person_id = $1", [p.id]);
-  await audit("password.changed", { type: "person", id: p.id });
-  // Last, so a refusal here leaves the clock running. It also signs out everyone who used the old password.
-  if (t.identity_subject) await setPassword(p.tenantId, t.identity_subject, i.password);
-  // The sign-in service counts in whole seconds, so this browser is signed out directly as well.
-  (await cookies()).delete(sessionCookie);
-});
-export const passwordActions = { "me.password": change };
+  await changePassword(me, i.current, i.password);
+  await dropCookie();
+}
+/** The same few things for company people and for Vardren staff. Everything that could lock someone out, or let someone else in, needs a sign-in from the last 15 minutes. */
+const both = {
+  "me.password": { schema: typed.password, recent: true, run: newOne },
+  "me.app.start": { schema: none, recent: true, run: (me: Me) => startApp(me) },
+  "me.app.confirm": { schema: typed.confirm, recent: true, run: (me: Me, i: z.output<typeof typed.confirm>) => confirmApp(me, i.token, i.code) },
+  "me.app.remove": { schema: none, recent: true, run: (me: Me) => removeApp(me) },
+  "me.codes": { schema: none, recent: true, run: (me: Me) => freshCodes(me) },
+  "me.sessions.end": { schema: typed.end, recent: false, run: (me: Me, i: z.output<typeof typed.end>) => endMine(me, i.id) },
+} as const;
+type Work = (me: Me, i: never) => Promise<unknown>;
+type Own<P> = Record<string, { schema: z.ZodType; run: (p: P, i: unknown) => Promise<unknown> }>;
+const owned = <P extends { authTime: number }>(me: (p: P) => Me): Own<P> => Object.fromEntries(Object.entries(both).map(([name, a]) => [name, { schema: a.schema as z.ZodType, run: async (p: P, i: unknown) => { if (a.recent) needRecentSignIn(p); return (a.run as Work)(me(p), i as never); } }]));
+export const accountActions = owned(meOf);
+export const platformPasswordActions = owned(meOfPlatform);
 
-type First = { id: string; name: string; email: string; subject: string | null; due_at: Date | null; over: boolean };
-const firstOf = async (db: PoolClient): Promise<First | undefined> => (await db.query("select x.id, x.display_name as name, x.email, x.identity_subject as subject, t.due_at, coalesce(t.due_at <= now(), false) as over from people x left join temporary_passwords t on t.person_id = x.id where x.active and x.role = 'administrator' order by x.created_at, x.id limit 1")).rows[0];
+type First = { id: string; name: string; email: string; due_at: Date | null; over: boolean };
+const firstOf = async (db: PoolClient): Promise<(First & { settled: boolean }) | undefined> => (await db.query("select x.id, x.display_name as name, x.email, l.temporary_until as due_at, coalesce(l.temporary_until <= now(), false) as over, l.person_id is not null and l.temporary_until is null and (l.password_hash is not null or l.last_sign_in_at is not null) as settled from people x left join logins l on l.person_id = x.id where x.active and x.role = 'administrator' order by x.created_at, x.id limit 1")).rows[0];
 /**
- * The first administrator, while they still need help getting in: they have never signed in, or have not yet replaced the temporary password.
+ * The first administrator, while they still need help getting in: they have no password of their own yet.
  * After that nobody at Vardren can set it, because that would open the company's records without its agreement.
  */
 export async function firstAdministrator(org: string): Promise<First | null> {
-  const tenant = (await platformPool().query("select identity_tenant_id from organisations where id = $1", [org])).rows[0]?.identity_tenant_id as string | null, x = await withTenant(org, firstOf);
-  return x && (x.due_at || (x.subject && !(await signedInBefore(tenant, x.subject)))) ? x : null;
+  const x = await withTenant(org, firstOf);
+  return x && !x.settled ? x : null;
 }
-export const setTemporary = { schema: z.object({ org: z.uuid(), password: newPassword }), run: async (a: PlatformAdmin, i: { org: string; password: string }) => {
+type Org = { slug: string; legal_name: string };
+const orgOf = async (id: string): Promise<Org> => { const o = (await platformPool().query("select slug, legal_name from organisations where id = $1", [id])).rows[0]; if (!o) throw notFoundError("That organisation"); return o; };
+const log = (a: PlatformAdmin, what: string, org: string) => platformPool().query("insert into platform_audit (actor, action, organisation_id, detail) values ($1, $2, $3, '{}')", [a.email, what, org]);
+export const setTemporary = { schema: z.object({ org: z.uuid(), password: text(1000) }), run: async (a: PlatformAdmin, i: { org: string; password: string }) => {
   needRecentSignIn(a);
-  const o = (await platformPool().query("select slug, legal_name, identity_tenant_id from organisations where id = $1", [i.org])).rows[0] as { slug: string; legal_name: string; identity_tenant_id: string | null } | undefined;
-  if (!o) throw notFoundError("That organisation");
-  const x = await firstAdministrator(i.org);
-  if (!x) throw new HttpError(409, "Their administrator already has a password of their own. They can use “Forgotten it?” on the sign-in page.");
-  if (x.subject) await setPassword(o.identity_tenant_id, x.subject, i.password);
+  const o = await orgOf(i.org), settled = () => new HttpError(409, "Their administrator already has a password of their own. They can use “Forgotten it?” on the sign-in page.");
+  const first = await firstAdministrator(i.org);
+  if (!first) throw settled();
+  const hash = await prepareTemporary(i.password, [first.email, first.name, o.legal_name]);
   await withTenant(i.org, async (db) => {
-    await startClock(db, i.org, o.identity_tenant_id, x, i.password, a.email);
+    const x = await firstOf(db);
+    if (!x || x.settled) throw settled();
+    await setTemporaryPassword(db, i.org, x.id, hash);
     await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [i.org, JSON.stringify({ to: x.email, subject: "Your Vardren account has a new temporary password", text: `Vardren has set a new temporary password for you at ${o.legal_name}. We will give it to you ourselves. It is never sent by email.\n\nYour organisation code is ${o.slug}. The password works for ${temporaryHours} hours, and you need to choose your own in that time.\n\nIf you did not expect this, tell us straight away.`, link: `${process.env.PUBLIC_URL ?? ""}/login` })]);
   });
-  await platformPool().query("insert into platform_audit (actor, action, organisation_id, detail) values ($1, 'administrator.temporary_password_set', $2, '{}')", [a.email, i.org]);
+  await log(a, "administrator.temporary_password_set", i.org);
+} };
+/** An administrator who lost their phone and their recovery codes, with nobody else at the company to help. Everyone who runs that company is told. */
+export const removeAdminApp = { schema: z.object({ org: z.uuid(), email: z.email("Enter their work email").transform((e) => e.toLowerCase()) }), run: async (a: PlatformAdmin, i: { org: string; email: string }) => {
+  needRecentSignIn(a);
+  await orgOf(i.org);
+  await withTenant(i.org, async (db) => {
+    const x = (await db.query("select id, display_name from people where active and role = 'administrator' and email = $1", [i.email])).rows[0];
+    if (!x) throw notFoundError("An administrator with that email");
+    await clearSecondFactor(db, i.org, x.id, "Vardren support");
+    await db.query("insert into audit_events (organisation_id, action, target_type, target_id, detail) values ($1, 'mfa.reset', 'person', $2, '{\"by\": \"Vardren platform\"}')", [i.org, x.id]);
+    await db.query("insert into outbox (organisation_id, channel, payload) select $1, 'email', jsonb_build_object('to', email, 'subject', 'Vardren support removed an authenticator app', 'text', $3::text, 'link', $4::text) from people where active and role = 'administrator' and id <> $2", [i.org, x.id, `At their request, Vardren support removed the authenticator app for ${x.display_name}. They still need their password. If you did not expect this, tell us straight away.`, `${process.env.PUBLIC_URL ?? ""}/office/people`]);
+  });
+  await log(a, "administrator.mfa_reset", i.org);
 } };

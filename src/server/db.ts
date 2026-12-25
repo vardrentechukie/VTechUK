@@ -33,3 +33,19 @@ export async function withTenant<T>(organisationId: string, work: (db: PoolClien
     client.release();
   }
 }
+
+/** The same for the platform console's own tables. */
+export async function withPlatform<T>(work: (db: PoolClient) => Promise<T>): Promise<T> {
+  const client = await platformPool().connect();
+  try {
+    await client.query("begin");
+    const result = await work(client);
+    await client.query("commit");
+    return result;
+  } catch (error) {
+    await client.query("rollback").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}

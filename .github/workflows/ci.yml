@@ -29,7 +29,7 @@ jobs:
           npm run db:seed:dev
       - name: Every role, against the running application
         run: |
-          (AUTH_MODE=dev SURFACE=all STORAGE=local npm run dev > dev.log 2>&1 &)
+          (AUTH_MODE=dev REQUIRE_MFA=1 SURFACE=all STORAGE=local npm run dev > dev.log 2>&1 &)
           curl --retry 30 --retry-delay 1 --retry-all-errors -sf http://localhost:3000/api/health
           npm run test:e2e || { tail -50 dev.log; exit 1; }
       - run: npm run test:db

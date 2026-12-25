@@ -36,3 +36,4 @@ export const modules = [
   ["clients", "Clients"], ["payroll", "Payroll"], ["theo", "Theo"],
 ] as const;
 export type ModuleId = (typeof modules)[number][0];
+export const homeFor = (role: Role) => (role === "officer" ? "/field" : role === "controller" ? "/control" : "/office");

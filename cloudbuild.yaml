@@ -4,8 +4,6 @@ substitutions:
   _REGION: europe-west2
   _PUBLIC_URL: ""             # REQUIRED, for example https://app.vardren.co.uk
   _PLATFORM_URL: ""           # REQUIRED, for example https://platform.vardren.co.uk
-  _FIREBASE_WEB_API_KEY: ""   # REQUIRED, public by design
-  _FIREBASE_AUTH_DOMAIN: ""   # REQUIRED
   _MAIL_FROM: none            # the address Vardren sends from, at a domain verified in Resend
   _GOOGLE_CLIENT_ID: none     # for "Sign in with Google". Public by design
   _VAPID_PUBLIC_KEY: ""       # REQUIRED, public half of the phone alert keys
@@ -20,7 +18,7 @@ steps:
   - id: check
     name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
     entrypoint: bash
-    args: ["-c", 'for v in "${_PUBLIC_URL}" "${_PLATFORM_URL}" "${_FIREBASE_WEB_API_KEY}" "${_FIREBASE_AUTH_DOMAIN}" "${_VAPID_PUBLIC_KEY}"; do [ -n "$$v" ] || { echo "Set every REQUIRED substitution in cloudbuild.yaml"; exit 1; }; done']
+    args: ["-c", 'for v in "${_PUBLIC_URL}" "${_PLATFORM_URL}" "${_VAPID_PUBLIC_KEY}"; do [ -n "$$v" ] || { echo "Set every REQUIRED substitution in cloudbuild.yaml"; exit 1; }; done']
   - id: build
     name: gcr.io/cloud-builders/docker
     args: [build, -t, "${_REGION}-docker.pkg.dev/${PROJECT_ID}/vtechuk/app:${BUILD_ID}", .]
@@ -38,12 +36,12 @@ steps:
     entrypoint: gcloud
     args: [run, deploy, vtechuk, "--image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/vtechuk/app:${BUILD_ID}", "--region=${_REGION}", "--ingress=${_INGRESS}", --no-invoker-iam-check,
       "--service-account=vtechuk-web@${PROJECT_ID}.iam.gserviceaccount.com", "--add-cloudsql-instances=${PROJECT_ID}:${_REGION}:vtechuk-db", --memory=1Gi, --min-instances=1, --max-instances=10, --concurrency=200, --timeout=1800, --cpu-boost,
-      "--set-env-vars=^|^SURFACE=company|REQUIRE_MFA=1|BEHIND_LOAD_BALANCER=${_BEHIND_LB}|GCP_PROJECT_ID=${PROJECT_ID}|PUBLIC_URL=${_PUBLIC_URL}|FIREBASE_WEB_API_KEY=${_FIREBASE_WEB_API_KEY}|FIREBASE_AUTH_DOMAIN=${_FIREBASE_AUTH_DOMAIN}|INTAKE_BUCKET=${PROJECT_ID}-vtechuk-intake|EVIDENCE_BUCKET=${PROJECT_ID}-vtechuk-evidence|DOCUMENTS_BUCKET=${PROJECT_ID}-vtechuk-documents|VAPID_PUBLIC_KEY=${_VAPID_PUBLIC_KEY}|VAPID_SUBJECT=${_PUBLIC_URL}|MAIL_FROM=${_MAIL_FROM}|GOOGLE_CLIENT_ID=${_GOOGLE_CLIENT_ID}|${_THEO}",
-      "--set-secrets=DATABASE_URL=vtechuk-app-url:latest,CRON_SECRET=vtechuk-cron-secret:latest,RESEND_API_KEY=vtechuk-resend-key:latest,VAPID_PRIVATE_KEY=vtechuk-vapid-private:latest"]
+      "--set-env-vars=^|^SURFACE=company|REQUIRE_MFA=1|BEHIND_LOAD_BALANCER=${_BEHIND_LB}|GCP_PROJECT_ID=${PROJECT_ID}|PUBLIC_URL=${_PUBLIC_URL}|LEAKED_PASSWORD_CHECK=1|INTAKE_BUCKET=${PROJECT_ID}-vtechuk-intake|EVIDENCE_BUCKET=${PROJECT_ID}-vtechuk-evidence|DOCUMENTS_BUCKET=${PROJECT_ID}-vtechuk-documents|VAPID_PUBLIC_KEY=${_VAPID_PUBLIC_KEY}|VAPID_SUBJECT=${_PUBLIC_URL}|MAIL_FROM=${_MAIL_FROM}|GOOGLE_CLIENT_ID=${_GOOGLE_CLIENT_ID}|${_THEO}",
+      "--set-secrets=DATABASE_URL=vtechuk-app-url:latest,CRON_SECRET=vtechuk-cron-secret:latest,RESEND_API_KEY=vtechuk-resend-key:latest,VAPID_PRIVATE_KEY=vtechuk-vapid-private:latest,AUTH_KEY=vtechuk-auth-key:latest"]
   - id: platform
     name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
     entrypoint: gcloud
     args: [run, deploy, vtechuk-platform, "--image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/vtechuk/app:${BUILD_ID}", "--region=${_REGION}", "--ingress=${_INGRESS}", --no-invoker-iam-check,
       "--service-account=vtechuk-platform@${PROJECT_ID}.iam.gserviceaccount.com", "--add-cloudsql-instances=${PROJECT_ID}:${_REGION}:vtechuk-db", --max-instances=2,
-      "--set-env-vars=^|^SURFACE=platform|GOOGLE_CLIENT_ID=${_GOOGLE_CLIENT_ID}|REQUIRE_MFA=1|BEHIND_LOAD_BALANCER=${_BEHIND_LB}|GCP_PROJECT_ID=${PROJECT_ID}|PUBLIC_URL=${_PUBLIC_URL}|FIREBASE_WEB_API_KEY=${_FIREBASE_WEB_API_KEY}|FIREBASE_AUTH_DOMAIN=${_FIREBASE_AUTH_DOMAIN}",
-      "--set-secrets=DATABASE_URL=vtechuk-app-url:latest,PLATFORM_DATABASE_URL=vtechuk-platform-url:latest"]
+      "--set-env-vars=^|^SURFACE=platform|GOOGLE_CLIENT_ID=${_GOOGLE_CLIENT_ID}|REQUIRE_MFA=1|BEHIND_LOAD_BALANCER=${_BEHIND_LB}|GCP_PROJECT_ID=${PROJECT_ID}|PUBLIC_URL=${_PUBLIC_URL}|PLATFORM_URL=${_PLATFORM_URL}|LEAKED_PASSWORD_CHECK=1|MAIL_FROM=${_MAIL_FROM}",
+      "--set-secrets=DATABASE_URL=vtechuk-app-url:latest,PLATFORM_DATABASE_URL=vtechuk-platform-url:latest,RESEND_API_KEY=vtechuk-resend-key:latest,AUTH_KEY=vtechuk-auth-key:latest"]
