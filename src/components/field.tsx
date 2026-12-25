@@ -72,7 +72,7 @@ export function EntryForm({ person, type, sites, hint, critical, files: takesFil
     localStorage.removeItem(store);
     const result = say(await flush(person), id);
     setBusy(false); setEnd(result); setV(blank); setFiles([]);
-    scrollTo({ top: 0 });
+    document.getElementById("page")?.scrollTo({ top: 0 });
   }
   if (end) return <div className={`next ${end.state === "refused" ? "alarm" : ""}`} role="status"><h2>{end.state === "sent" ? "Sent" : end.state === "kept" ? "Saved on this phone" : "Not accepted"}</h2><p>{end.state === "sent" ? <>Your reference is <span className="mono strong">{end.reference}</span>.</> : end.why}{end.state === "refused" && " What you wrote is kept. Tap the status at the top of the screen."}</p><a className="btn" href="/field">Done</a><button className="btn quiet" onClick={() => setEnd(null)}>Write another</button></div>;
   return <form className="form" onSubmit={send}>

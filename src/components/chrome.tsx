@@ -1,5 +1,5 @@
 "use client";
-import { BarChart3, BookOpen, Building2, CalendarRange, Eye, FileText, MessageCircle, PoundSterling, Settings, ShieldCheck, Target, Users } from "lucide-react";
+import { BarChart3, BookOpen, Building2, CalendarRange, Eye, FileText, Menu, MessageCircle, PoundSterling, Settings, ShieldCheck, Target, Users } from "lucide-react";
 import { usePathname, useSearchParams } from "next/navigation";
 import type { ReactNode } from "react";
 
@@ -21,9 +21,16 @@ function useHere(sections: readonly Section[]): { section?: Section; tab?: Tab }
   }
   return best;
 }
-export function Rail({ sections, children }: { sections: readonly Section[]; children: ReactNode }) {
+/** On a phone the bar holds four sections and a More button, so the ones used most on the move come first. */
+const first = ["live", "shifts", "messages", "people"];
+export function Rail({ sections, children, more }: { sections: readonly Section[]; children: ReactNode; /** Shown under the rest of the menu on a phone. */ more?: ReactNode }) {
   const { section } = useHere(sections);
-  return <nav className="rail" aria-label="Main">{sections.map((s) => { const Icon = icons[s.id], n = s.tabs.reduce((sum, t) => sum + (t.count ?? 0), 0); return <a key={s.id} href={s.tabs[0].href} title={s.label} aria-label={n ? `${s.label}, ${n} new` : s.label} aria-current={section?.id === s.id ? "true" : undefined}><Icon aria-hidden />{n > 0 && <span className="dot" aria-hidden>{n > 99 ? "99+" : n}</span>}</a>; })}{children}</nav>;
+  const main = [...first.filter((id) => sections.some((s) => s.id === id)), ...sections.map((s) => s.id).filter((id) => !first.includes(id))].slice(0, 4);
+  const rest = sections.filter((s) => !main.includes(s.id)), news = (s: Section) => s.tabs.reduce((sum, t) => sum + (t.count ?? 0), 0);
+  const link = (s: Section, cls?: string) => { const Icon = icons[s.id], n = news(s); return <a key={s.id} className={cls} href={s.tabs[0].href} title={s.label} aria-label={n ? `${s.label}, ${n} new` : s.label} aria-current={section?.id === s.id ? "true" : undefined}><span className="icon"><Icon aria-hidden />{n > 0 && <span className="dot" aria-hidden>{n > 99 ? "99+" : n}</span>}</span><span className="name" aria-hidden>{s.label}</span></a>; };
+  return <><nav className="rail" aria-label="Main">{sections.map((s) => link(s, main.includes(s.id) ? undefined : "extra"))}
+    {(rest.length > 0 || more) && <button type="button" className="more" popoverTarget="more" aria-current={rest.some((s) => s.id === section?.id) ? "true" : undefined}><span className="icon"><Menu aria-hidden /></span><span className="name">More</span></button>}{children}</nav>
+    <div id="more" popover="auto" className="sheetmenu">{rest.length > 0 && <nav aria-label="More">{rest.map((s) => link(s))}</nav>}{more}</div></>;
 }
 export function Tabs({ sections }: { sections: readonly Section[] }) {
   const { section, tab } = useHere(sections);

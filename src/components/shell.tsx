@@ -8,17 +8,18 @@ import { counts } from "@/server/me";
 import type { Principal } from "@/server/principal";
 import { mayManage } from "@/server/registers";
 import { Rail, Tabs, type Section, type Tab } from "./chrome";
+import { KeepPlace } from "./keep-place";
 import { SignOut } from "./live";
 import { initials } from "./ui";
 
 /** The window every signed-in desktop page sits in. */
-export function Frame({ sections, home, name, detail, actions, children, menu }: { sections: Section[]; home: string; name: string; detail: string; actions?: ReactNode; children: ReactNode; menu?: ReactNode }) {
-  return <div className="window"><div className="railbox"><Rail sections={sections}><button type="button" className="me" popoverTarget="account" aria-label={`Your account: ${name}`}>{initials(name)}</button></Rail>
+export function Frame({ sections, home, name, detail, actions, children, menu, more }: { sections: Section[]; home: string; name: string; detail: string; actions?: ReactNode; children: ReactNode; menu?: ReactNode; more?: ReactNode }) {
+  return <div className="window"><div className="railbox"><Rail sections={sections} more={more}><button type="button" className="me" popoverTarget="account" aria-label={`Your account: ${name}`}>{initials(name)}</button></Rail>
     <div id="account" popover="auto" className="account"><div className="stack"><p><strong>{name}</strong><br /><span className="muted small">{detail}</span></p>{menu}<div><SignOut /></div></div></div></div>
     <div><header className="top no-print"><div className="row between"><a href={home}>
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img className="mark" src={brand.assets.wordmark} alt="Vardren home" width={122} height={26} /></a><div className="row">{actions}</div></div><Tabs sections={sections} /></header>
-      <main className="work">{children}</main></div></div>;
+      <img className="mark" src={brand.assets.wordmark} alt="Vardren home" width={122} height={26} /></a><div className="row">{actions}<button type="button" className="me" popoverTarget="account" aria-label={`Your account: ${name}`}>{initials(name)}</button></div></div><Tabs sections={sections} /></header>
+      <main className="work" id="page"><KeepPlace of="page" />{children}</main></div></div>;
 }
 
 /** Sections by what people are doing. Only what this person can open is listed, and a section with nothing in it does not appear. */
@@ -41,6 +42,6 @@ export async function Shell({ p, children }: { p: Principal; children: ReactNode
     { id: "reports", label: "Reports", tabs: [...on(p.can("reports.read"), { href: "/office/reports", label: "Reports" }), ...on(p.can("theo.use") && p.has("theo"), { href: "/office/theo", label: "Ask Theo" })] },
     { id: "settings", label: "Settings", tabs: on(p.can("admin.manage"), { href: "/office/settings", label: "Settings" }, { href: "/office/audit", label: "Audit trail" }) },
   ];
-  return <Frame sections={sections.filter((s) => s.tabs.length)} home="/" name={p.name} detail={`${roleLabel[p.role]}, ${p.organisationName}`} menu={<a href="/field">Open the field app</a>}
-    actions={<>{live && <a className="btn soft" href="/office/records/new?type=handover">Shift handover</a>}<a className="btn yellow" href="/office/records/new?type=incident"><Plus size={17} aria-hidden />Log incident</a></>}>{p.passwordDue && <p className="note warnbox reminder no-print" role="status"><strong>You are using a temporary password.</strong> It stops working {whenText(p.passwordDue)}. <a href="/office/password">Choose your own</a></p>}{children}</Frame>;
+  return <Frame sections={sections.filter((s) => s.tabs.length)} home="/" name={p.name} detail={`${roleLabel[p.role]}, ${p.organisationName}`} menu={<a href="/field">Open the field app</a>} more={live && <a className="btn soft" href="/office/records/new?type=handover">Shift handover</a>}
+    actions={<>{live && <a className="btn soft wideonly" href="/office/records/new?type=handover">Shift handover</a>}<a className="btn yellow" href="/office/records/new?type=incident"><Plus size={17} aria-hidden />Log incident</a></>}>{p.passwordDue && <p className="note warnbox reminder no-print" role="status"><strong>You are using a temporary password.</strong> It stops working {whenText(p.passwordDue)}. <a href="/office/password">Choose your own</a></p>}{children}</Frame>;
 }
