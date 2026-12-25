@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { incidentDetails } from "./incident.ts";
 import type { RecordStatus } from "./lifecycle.ts";
 
 type TypeDef = { label: string; plural: string; prefix: string; initial: RecordStatus; sensitivity?: "medical" | "intelligence"; tint: string; field?: string; hint: string };
@@ -37,6 +38,8 @@ export const createRecordInput = z
     /** Assistance only: help is needed, but a call or a ringing phone would make things worse. */
     discreet: z.boolean().default(false),
     grading: z.object({ source: z.enum(["1", "2", "3"]), information: z.enum(["A", "B", "C", "D", "E"]), handling: z.enum(["P", "C"]) }).optional(),
+    /** Incidents only: the kind, the people, vehicles and items, and what was done. */
+    details: incidentDetails.optional(),
     /** A formal witness statement: the writer's typed name under the legal declaration. */
     declaration: z.object({ agree: z.boolean(), name: z.string().trim().max(120) }).optional(),
   })
@@ -50,6 +53,8 @@ export const amendRecordInput = z.object({
   id: z.uuid(),
   title: z.string().trim().min(3).max(160),
   body: z.string().trim().max(20_000),
+  /** The parts of an incident. Left out, they stay as they are. */
+  details: incidentDetails.optional(),
   reason: z.string().trim().min(5, "Say why the record is being changed").max(500),
 });
 

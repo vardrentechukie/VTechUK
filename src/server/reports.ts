@@ -2,6 +2,7 @@ import "server-only";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { amountForMinutes, poundsToPence } from "@/domain/pay-calc";
+import { incidentKinds, worth, type IncidentDetails, type IncidentKind } from "@/domain/incident";
 import { typeDef } from "@/domain/record-input";
 import { toCsv } from "@/domain/csv-out";
 import { addDays, fromLondon, localParts } from "@/domain/time";
@@ -29,7 +30,7 @@ export async function siteReport(db: PoolClient, siteId: string, from: string, t
     incidents: types.map((t) => ({ type: typeDef(t.type).plural, count: t.n })), list: list.map((r) => ({ reference: r.reference, when: r.occurred_at.toISOString(), title: r.title, status: r.status })) };
 }
 
-export type Overview = { bySite: { site: string; incidents: number; overdue: number; minutes: number }[]; byDay: { day: string; incidents: number }[]; reviewHours: number | null; responseSeconds: number | null };
+export type Overview = { byKind: { kind: IncidentKind | null; n: number }[]; takenPence: number | null; recoveredPence: number | null; bySite: { site: string; incidents: number; overdue: number; minutes: number }[]; byDay: { day: string; incidents: number }[]; reviewHours: number | null; responseSeconds: number | null };
 export const overview = (p: Principal, from: string, to: string) => inTenant(p, async ({ db }): Promise<Overview> => {
   need(p, "reports.read");
   const [a, b] = span(from, to);
@@ -41,7 +42,10 @@ export const overview = (p: Principal, from: string, to: string) => inTenant(p, 
   const byDay = (await db.query(`select to_char(d, 'YYYY-MM-DD') as day, (select count(*)::int from records r where r.type = 'incident' and r.site_id = any($3::uuid[]) and (r.occurred_at at time zone 'Europe/London')::date = d::date) as incidents from generate_series($1::date, $2::date, interval '1 day') d`, [from, to, p.siteIds])).rows;
   const review = (await db.query(`select round(avg(extract(epoch from v.created_at - r.created_at)) / 3600, 1)::float as h from records r join record_versions v on v.record_id = r.id and v.status = 'approved' where r.type = 'incident' and r.site_id = any($3::uuid[]) and r.created_at >= $1 and r.created_at < $2 and v.version = (select min(version) from record_versions w where w.record_id = r.id and w.status = 'approved')`, [a, b, p.siteIds])).rows[0];
   const answer = (await db.query("select avg(extract(epoch from acknowledged_at - created_at))::float as s from records where type = 'assistance_request' and acknowledged_at is not null and created_at >= $1 and created_at < $2 and site_id = any($3::uuid[])", [a, b, p.siteIds])).rows[0];
-  return { bySite, byDay, reviewHours: review.h, responseSeconds: answer.s };
+  const mine = "r.type = 'incident' and r.status not in ('draft') and r.site_id = any($3::uuid[]) and r.occurred_at >= $1 and r.occurred_at < $2";
+  const byKind = (await db.query(`select r.data->'details'->>'kind' as kind, count(*)::int as n from records r where ${mine} group by 1 order by n desc, 1`, [a, b, p.siteIds])).rows;
+  const loss = (await db.query(`select (sum((i->>'pence')::bigint * (i->>'quantity')::int) filter (where i->>'outcome' = 'taken'))::float8 as taken, (sum((i->>'pence')::bigint * (i->>'quantity')::int) filter (where i->>'outcome' = 'recovered'))::float8 as back from records r cross join lateral jsonb_array_elements(r.data->'details'->'items') i where ${mine}`, [a, b, p.siteIds])).rows[0];
+  return { byKind, takenPence: loss.taken, recoveredPence: loss.back, bySite, byDay, reviewHours: review.h, responseSeconds: answer.s };
 });
 
 export type Delivery = { site: string; siteId: string; client: string; contracted: number; planned: number; delivered: number; filled: number | null; fillTarget: number | null; visits: number; visitTarget: number | null; chargePence: number | null };
@@ -94,6 +98,8 @@ export async function prepareReports(db: PoolClient, org: string, today = localP
   return made;
 }
 
+/** The parts of an incident that a spreadsheet can use. The people involved are left out on purpose. */
+const sorted = (d: IncidentDetails | null) => { if (!d) return ["", "", "", "", ""]; const taken = worth(d.items, "taken"), back = worth(d.items, "recovered"); return [incidentKinds[d.kind], d.place, taken === null ? "" : taken / 100, back === null ? "" : back / 100, d.policeRef]; };
 /** Spreadsheet exports. Each one is recorded, because it takes data out of the platform's control. */
 export const exportCsv = (p: Principal, what: string, from: string, to: string) => inTenant(p, async ({ db, audit }): Promise<string> => {
   need(p, what === "audit" ? "admin.manage" : what === "rota" ? "workforce.manage" : "reports.read");
@@ -101,8 +107,8 @@ export const exportCsv = (p: Principal, what: string, from: string, to: string) 
   let csv: string;
   if (what === "records") {
     const v = visible(p, 3);
-    const { rows } = await db.query(`select r.reference, r.type, r.title, r.status, r.priority, s.name as site, x.display_name as author, r.occurred_at, r.version from records r join people x on x.id = r.author_id left join sites s on s.id = r.site_id where r.occurred_at >= $1 and r.occurred_at < $2 and ${v.sql} order by r.occurred_at`, [a, b, ...v.params]);
-    csv = toCsv(["Reference", "Type", "Title", "Status", "Priority", "Site", "Author", "Occurred at", "Version"], rows.map((r) => [r.reference, typeDef(r.type).label, r.title, r.status, r.priority, r.site, r.author, r.occurred_at, r.version]));
+    const { rows } = await db.query(`select r.reference, r.type, r.title, r.status, r.priority, s.name as site, x.display_name as author, r.occurred_at, r.version, r.data->'details' as details from records r join people x on x.id = r.author_id left join sites s on s.id = r.site_id where r.occurred_at >= $1 and r.occurred_at < $2 and ${v.sql} order by r.occurred_at`, [a, b, ...v.params]);
+    csv = toCsv(["Reference", "Type", "Title", "Status", "Priority", "Site", "Author", "Occurred at", "Version", "Kind", "Exact place", "Value taken", "Value recovered", "Police reference"], rows.map((r) => [r.reference, typeDef(r.type).label, r.title, r.status, r.priority, r.site, r.author, r.occurred_at, r.version, ...sorted(r.details)]));
   } else if (what === "hours") {
     const { rows } = await db.query("select x.display_name as who, s.name as site, h.* from shifts h join people x on x.id = h.person_id join sites s on s.id = h.site_id where h.status <> 'draft' and h.starts_at >= $1 and h.starts_at < $2 and h.site_id = any($3::uuid[]) order by h.starts_at", [a, b, p.siteIds]);
     csv = toCsv(["Person", "Site", "Planned start", "Planned end", "Started", "Finished", "Worked minutes", "Overtime", "Status"], rows.map((r) => [r.who, r.site, r.starts_at, r.ends_at, r.started_at, r.finished_at, r.worked_minutes, r.overtime ? "Yes" : "No", r.status]));

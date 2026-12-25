@@ -4,6 +4,7 @@ import { Readable } from "node:stream";
 import type { PoolClient } from "pg";
 import yazl from "yazl";
 import { toCsv } from "@/domain/csv-out";
+import { detailLines } from "@/domain/incident";
 import { typeDef } from "@/domain/record-input";
 import { addDays, fromLondon, localParts, whenText } from "@/domain/time";
 import { inTenant, writeAudit } from "./action";
@@ -37,7 +38,7 @@ export async function evidenceBundle(p: Principal, recordId: string): Promise<Re
   for (const f of d.files) if ((await fingerprint("evidence", f.object_key)).sha256 !== f.sha256) throw new HttpError(409, `${f.filename} does not match its fingerprint. Do not use it until it has been investigated.`);
   const made = whenText(new Date()), footer = `${p.organisationName}   ${d.record.reference}   Made ${made}`;
   const path = (f: { parent_id: string | null; exhibit: string; filename: string }) => `${f.parent_id ? "working copies" : "originals"}/${safeName(`${f.exhibit.replace("/", "-")} ${f.filename}`)}`;
-  const record = await textPdf(`${typeDef(d.record.type).label} ${d.record.reference}`, [{ lines: [d.record.title, `Written by ${d.record.author_name}. Happened ${whenText(d.record.occurred_at)}.${d.record.site_name ? ` Site: ${d.record.site_name}.` : ""}`, d.record.body || "No details."] }, ...d.versions.map((v) => ({ heading: `Version ${v.version}, ${whenText(v.created_at)}`, lines: [`${v.who ?? "Vardren"}: ${v.reason}`, v.title, v.body || "No details."] }))], footer);
+  const record = await textPdf(`${typeDef(d.record.type).label} ${d.record.reference}`, [{ lines: [d.record.title, `Written by ${d.record.author_name}. Happened ${whenText(d.record.occurred_at)}.${d.record.site_name ? ` Site: ${d.record.site_name}.` : ""}`, ...(d.record.data.details ? detailLines(d.record.data.details) : []), d.record.body || "No description."] }, ...d.versions.map((v) => ({ heading: `Version ${v.version}, ${whenText(v.created_at)}`, lines: [`${v.who ?? "Vardren"}: ${v.reason}`, v.title, ...(v.data?.details ? detailLines(v.data.details) : []), v.body || "No description."] }))], footer);
   const custody = await textPdf("Evidence and custody record", [{ lines: [`Record ${d.record.reference}. ${d.files.length} file${d.files.length === 1 ? "" : "s"}. Bundle made by ${p.name}, ${made}.`, "Each fingerprint (SHA-256) was taken on the device that sent the file, checked when it arrived, and checked again when this bundle was made. All matched."] },
     ...d.files.map((f) => ({ heading: `${f.exhibit}  ${f.filename}`, lines: [f.parent_id ? "Working copy made from an original listed here." : "Original, unchanged.", `Sent by ${f.who}, ${whenText(f.created_at)}. ${f.size_bytes} bytes. ${f.mime}.`, `SHA-256 ${f.sha256}`, ...d.custody.filter((c) => c.evidence_id === f.id).map((c) => `${whenText(c.created_at)}  ${c.who ?? "Vardren"}: ${c.action}${c.detail ? `. ${c.detail}` : ""}`)] }))], footer);
   const zip = new yazl.ZipFile(), list: string[] = [];

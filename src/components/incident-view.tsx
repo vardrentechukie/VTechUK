@@ -1,0 +1,12 @@
+import { Car, Package, UserRound } from "lucide-react";
+import { actionsTaken, flags, incidentKinds, looks, money, outcomes, personRoles, worth, type IncidentDetails } from "@/domain/incident";
+/** The people, vehicles and items in an incident, as rows. Used by the record page and by the last step of the report, so both read the same. */
+export function IncidentView({ d }: { d: IncidentDetails }) {
+  const taken = worth(d.items, "taken"), back = worth(d.items, "recovered");
+  return <div className="stack incident">
+    <dl className="facts"><dt>Kind</dt><dd className="strong">{incidentKinds[d.kind]}</dd>{d.place && <><dt>Exact place</dt><dd>{d.place}</dd></>}{d.flags.length > 0 && <><dt>Also</dt><dd>{d.flags.map((f) => flags[f]).join(", ")}</dd></>}{d.actions.length > 0 && <><dt>Action taken</dt><dd>{d.actions.map((a) => actionsTaken[a]).join(", ")}</dd></>}{d.policeRef && <><dt>Police reference</dt><dd>{d.policeRef}</dd></>}</dl>
+    {d.people.length > 0 && <section><h3>People</h3><ul className="involved">{d.people.map((p, i) => <li key={i}><span className="glyph"><UserRound aria-hidden /></span><div><p><strong>{p.name || "Name not known"}</strong> <span className={`label ${p.role === "suspect" ? "dark" : ""}`}>{personRoles[p.role]}</span>{p.known && <> <span className="label">Seen before</span></>}</p>{looks(p) && <p>{looks(p)}</p>}{p.contact && <p className="muted small">Contact: {p.contact}</p>}</div></li>)}</ul></section>}
+    {d.vehicles.length > 0 && <section><h3>Vehicles</h3><ul className="involved">{d.vehicles.map((v, i) => <li key={i}><span className="glyph"><Car aria-hidden /></span><div><p>{v.plate ? <span className="plate">{v.plate}</span> : <strong>Registration not known</strong>}</p>{v.looks && <p>{v.looks}</p>}{v.note && <p className="muted small">{v.note}</p>}</div></li>)}</ul></section>}
+    {d.items.length > 0 && <section><h3>Items</h3><ul className="involved">{d.items.map((x, i) => <li key={i}><span className="glyph"><Package aria-hidden /></span><div><p><strong>{x.quantity > 1 && `${x.quantity} x `}{x.name}</strong> <span className="label">{outcomes[x.outcome]}</span></p>{x.pence !== null && <p className="muted small">{money(x.pence * x.quantity)}{x.quantity > 1 && ` (${money(x.pence)} each)`}</p>}</div></li>)}</ul>{(taken !== null || back !== null) && <p className="small" style={{ marginTop: 9 }}>{taken !== null && <><strong>{money(taken)}</strong> taken. </>}{back !== null && <><strong>{money(back)}</strong> recovered.</>}</p>}</section>}
+  </div>;
+}

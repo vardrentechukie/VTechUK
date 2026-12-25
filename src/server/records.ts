@@ -5,6 +5,7 @@ import { movesFor, recordStatuses, type RecordStatus } from "@/domain/lifecycle"
 import { nextDueAt } from "@/domain/lone-worker";
 import { acceptedTime, amendRecordInput, createRecordInput, recordTypes, typeDef, type RecordType } from "@/domain/record-input";
 import { statementDeclaration } from "@/domain/grading";
+import { incidentTime, type IncidentDetails, type IncidentKind } from "@/domain/incident";
 import { timeText, whenText } from "@/domain/time";
 import { action, inTenant, newReference, writeAudit, type Ctx } from "./action";
 import { HttpError, notFoundError, refuse } from "./errors";
@@ -14,7 +15,7 @@ import { need, type Principal } from "./principal";
 export type RecordRow = {
   id: string; reference: string; type: RecordType; title: string; body: string; status: RecordStatus; sensitivity: string; priority: "normal" | "high" | "critical";
   site_id: string | null; site_name: string | null; author_id: string; author_name: string; assignee_name: string | null;
-  occurred_at: Date; due_at: Date | null; interval_minutes: number | null; version: number; updated_at: Date; data: { discreet?: boolean; grading?: { source: string; information: string; handling: string } }; acknowledged_at: Date | null; resolved_at: Date | null;
+  occurred_at: Date; due_at: Date | null; interval_minutes: number | null; version: number; updated_at: Date; data: { details?: IncidentDetails; discreet?: boolean; grading?: { source: string; information: string; handling: string } }; acknowledged_at: Date | null; resolved_at: Date | null;
 };
 
 /**
@@ -32,7 +33,7 @@ export function visible(p: Principal, first: number): { sql: string; params: unk
 const select = `select r.*, s.name as site_name, a.display_name as author_name, h.display_name as assignee_name
   from records r join people a on a.id = r.author_id left join people h on h.id = r.assignee_id left join sites s on s.id = r.site_id`;
 
-export type RecordFilter = { types?: readonly RecordType[]; statuses?: readonly RecordStatus[]; siteId?: string; text?: string; mine?: boolean; /** Serious or critical only. */ serious?: boolean; /** Only those with files attached. */ files?: boolean; limit?: number };
+export type RecordFilter = { types?: readonly RecordType[]; statuses?: readonly RecordStatus[]; siteId?: string; text?: string; mine?: boolean; /** Serious or critical only. */ serious?: boolean; /** Only those with files attached. */ files?: boolean; /** Incidents of one kind. */ kind?: IncidentKind; limit?: number };
 export async function findRecords(db: PoolClient, p: Principal, f: RecordFilter = {}): Promise<RecordRow[]> {
   const v = visible(p, 1);
   const params = [...v.params];
@@ -42,9 +43,10 @@ export async function findRecords(db: PoolClient, p: Principal, f: RecordFilter 
   if (f.statuses) add((n) => `r.status = any(${n})`, f.statuses); else where += " and r.status <> 'archived'";
   if (f.siteId) add((n) => `r.site_id = ${n}`, f.siteId);
   if (f.mine) add((n) => `r.author_id = ${n}`, p.id);
+  if (f.kind) add((n) => `r.data->'details'->>'kind' = ${n}`, f.kind);
   if (f.serious) where += " and r.priority <> 'normal'";
   if (f.files) where += " and exists (select 1 from evidence e where e.record_id = r.id and e.status <> 'uploading')";
-  if (f.text) add((n) => `(r.title || ' ' || r.reference || ' ' || r.body || ' ' || a.display_name || ' ' || coalesce(s.name, '')) ilike ${n}`, `%${f.text.replace(/[\\%_]/g, "\\$&")}%`);
+  if (f.text) add((n) => `(r.title || ' ' || r.reference || ' ' || r.body || ' ' || a.display_name || ' ' || coalesce(s.name, '') || ' ' || coalesce((select string_agg(x #>> '{}', ' ') from jsonb_path_query(r.data->'details', 'strict $.**') x where jsonb_typeof(x) = 'string'), '')) ilike ${n}`, `%${f.text.replace(/[\\%_]/g, "\\$&")}%`);
   return (await db.query<RecordRow>(`${select} where ${where} order by r.updated_at desc limit ${Math.min(f.limit ?? 200, 1000)}`, params)).rows;
 }
 export const listRecords = (p: Principal, f?: RecordFilter) => inTenant(p, ({ db }) => findRecords(db, p, f));
@@ -76,8 +78,8 @@ const movesOn = (p: Principal, r: RecordRow) => (r.type === "handover" && r.stat
 export const recordDetail = (p: Principal, id: string) => inTenant(p, async (ctx) => {
   const { db } = ctx;
   const record = await loadRecord(db, p, id);
-  const versions = (await db.query(`select v.version, v.title, v.body, v.status, v.reason, v.created_at, p.display_name as who from record_versions v left join people p on p.id = v.changed_by where v.record_id = $1 order by v.version desc`, [id])).rows as
-    { version: number; title: string; body: string; status: RecordStatus; reason: string; created_at: Date; who: string | null }[];
+  const versions = (await db.query(`select v.version, v.title, v.body, v.status, v.reason, v.created_at, v.data->'details' as details, p.display_name as who from record_versions v left join people p on p.id = v.changed_by where v.record_id = $1 order by v.version desc`, [id])).rows as
+    { version: number; title: string; body: string; status: RecordStatus; reason: string; created_at: Date; details: IncidentDetails | null; who: string | null }[];
   const evidence = (await db.query(`select e.id, e.exhibit, e.parent_id, e.filename, e.mime, e.size_bytes, e.sha256, e.status, e.created_at, p.display_name as who from evidence e join people p on p.id = e.uploaded_by where e.record_id = $1 and e.status <> 'uploading' order by e.created_at`, [id])).rows as
     { id: string; exhibit: string; parent_id: string | null; filename: string; mime: string; size_bytes: string; sha256: string; status: string; created_at: Date; who: string }[];
   // Reading someone else's medical or intelligence record is itself recorded.
@@ -90,8 +92,8 @@ export const recordDetail = (p: Principal, id: string) => inTenant(p, async (ctx
 const mayEdit = (p: Principal, r: RecordRow) => p.can("record.amend") || (r.author_id === p.id && (r.status === "draft" || r.status === "rejected"));
 
 export async function saveVersion(db: PoolClient, org: string, actor: string | null, id: string, reason: string): Promise<void> {
-  await db.query(`insert into record_versions (organisation_id, record_id, version, title, body, status, changed_by, reason)
-    select organisation_id, id, version, title, body, status, $3, $4 from records where id = $1 and organisation_id = $2`, [id, org, actor, reason]);
+  await db.query(`insert into record_versions (organisation_id, record_id, version, title, body, status, changed_by, reason, data)
+    select organisation_id, id, version, title, body, status, $3, $4, nullif(data, '{}'::jsonb) from records where id = $1 and organisation_id = $2`, [id, org, actor, reason]);
 }
 
 function checkSite(p: Principal, siteId: string | null) {
@@ -112,14 +114,16 @@ async function makeRecord({ p, db, audit }: Ctx, input: z.output<typeof createRe
     return { id: input.id, reference: existing.reference, repeated: true };
   }
   const now = new Date();
-  const occurred = acceptedTime(input.occurredAt, now);
+  const details = input.type === "incident" ? input.details : undefined;
+  const occurred = details ? incidentTime(input.occurredAt, now) : acceptedTime(input.occurredAt, now);
+  if (!occurred) throw new HttpError(400, "Check when it happened. It cannot be in the future, or more than a month ago.", { issues: [{ path: "occurredAt", message: "Check when it happened" }] });
   let body = input.body;
   if (input.type === "assistance_request") {
     const seen = (await db.query("select i.title, s.scanned_at from patrol_scans s join items i on i.id = s.checkpoint_id where s.person_id = $1 and s.scanned_at > now() - interval '12 hours' order by s.scanned_at desc limit 1", [p.id])).rows[0];
     if (seen) body += `\nLast checkpoint: ${seen.title}, ${timeText(seen.scanned_at)}.`;
   }
   if (input.type === "statement" && input.declaration?.agree) body += `\n\n${statementDeclaration}\n\nSigned: ${input.declaration.name}, ${whenText(now)}`;
-  const data = { ...(input.discreet && input.type === "assistance_request" ? { discreet: true } : {}), ...(input.grading && input.type === "intelligence" ? { grading: input.grading } : {}) };
+  const data = { ...(input.discreet && input.type === "assistance_request" ? { discreet: true } : {}), ...(input.grading && input.type === "intelligence" ? { grading: input.grading } : {}), ...(details ? { details } : {}) };
   const reference = await newReference(db, "records", def.prefix);
   const status: RecordStatus = input.draft && def.initial === "pending" ? "draft" : def.initial;
   const interval = input.type === "lone_worker_check" ? input.checkInMinutes! : null;
@@ -169,12 +173,15 @@ const move = action(z.object({ id: z.uuid(), to: z.enum(recordStatuses), note: z
   if (r.author_id !== p.id && (to === "approved" || to === "rejected")) await notify(db, p.organisationId, [r.author_id], { title: to === "approved" ? `${r.reference} was approved` : `${r.reference} was sent back to you`, body: note, href: `/records/${id}` });
 });
 
+/** The database keeps the parts of a detail in its own order, so they are compared by content. */
+const same = (a: unknown, b: unknown): boolean => (Object(a) !== a || Object(b) !== b ? a === b : Object.keys(a as object).length === Object.keys(b as object).length && Object.entries(a as object).every(([k, v]) => same(v, (b as Record<string, unknown>)[k])));
 const amend = action(amendRecordInput, async ({ p, db, audit }, input) => {
   const r = await loadRecord(db, p, input.id, true);
   if (!mayEdit(p, r)) throw refuse("You cannot amend this record");
   if (r.body.includes(statementDeclaration)) throw new HttpError(409, "This statement is signed, so it cannot be changed. Write a further statement and link the two.");
-  if (r.title === input.title && r.body === input.body) throw new HttpError(400, "Nothing has changed");
-  await db.query("update records set title = $2, body = $3, version = version + 1, updated_at = now() where id = $1", [input.id, input.title, input.body]);
+  const details = r.data.details ? input.details : undefined;
+  if (r.title === input.title && r.body === input.body && (!details || same(details, r.data.details))) throw new HttpError(400, "Nothing has changed");
+  await db.query("update records set title = $2, body = $3, data = case when $4::jsonb is null then data else jsonb_set(data, '{details}', $4::jsonb) end, version = version + 1, updated_at = now() where id = $1", [input.id, input.title, input.body, details ? JSON.stringify(details) : null]);
   await saveVersion(db, p.organisationId, p.id, input.id, input.reason);
   await audit("record.amended", { type: "record", id: input.id }, { fromVersion: r.version, reason: input.reason });
 });

@@ -20,9 +20,12 @@ await m.p.waitForTimeout(6000); // let the service worker keep the field pages
 await step("offline: pages still open, and an incident with a photo is kept on the phone", async () => {
   await m.c.setOffline(true);
   await m.p.goto("/field/report/incident"); await m.p.waitForSelector("text=No signal");
-  await m.p.fill("#title", "Written with no signal"); await m.p.fill("#body", "Door found open at Bay 6."); if (await m.p.locator("#site").inputValue() === "") await m.p.selectOption("#site", { index: 1 });
-  await m.p.setInputFiles("input[type=file]", { name: "door.png", mimeType: "image/png", buffer: Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("pretend picture")]) });
-  await m.p.click("button:has-text('Send')"); await m.p.waitForSelector(".next >> text=Saved on this phone"); await m.p.waitForSelector("text=2 waiting to send");
+  const next = () => m.p.click(".report .footer button:has-text('Next'), .report .footer button:has-text('Skip')");
+  await m.p.click(".kinds >> text=Break-in"); if (await m.p.locator("#site").inputValue() === "") await m.p.selectOption("#site", { index: 1 }); await m.p.fill("#place", "Bay 6"); await next();
+  await m.p.click("text=Add a person"); await next(); await m.p.waitForSelector("text=Say something about person 1"); await m.p.fill("#clothing0", "Grey coat"); await next(); await next(); await m.p.fill("#body", "Door found open at Bay 6."); await m.p.click("text=Police called"); await m.p.fill("#title", "Written with no signal");
+  await m.p.reload(); await m.p.waitForSelector("#body"); assert.equal(await m.p.inputValue("#body"), "Door found open at Bay 6.", "the draft survives closing the page");
+  await m.p.setInputFiles("#files", { name: "door.png", mimeType: "image/png", buffer: Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("pretend picture")]) });
+  await next(); await m.p.waitForSelector(".check-over >> text=Grey coat"); await m.p.click("button:has-text('Send report')"); await m.p.waitForSelector(".next >> text=Saved on this phone"); await m.p.waitForSelector("text=2 waiting to send"); assert.equal(await m.p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("vardren.incident")).length), 0, "the draft goes once it is sent");
   assert.equal((await n("select count(*)::int as n from records where title = 'Written with no signal'")).n, 0);
 });
 await step("offline: lone-worker check-ins start and restart, and say nobody can see them", async () => {
@@ -35,7 +38,7 @@ await step("back online: everything sends itself, in order, once, and the contro
   await dean.p.goto("/control"); await dean.p.waitForTimeout(1500);
   await m.c.setOffline(false); await dean.p.waitForSelector("text=Marcus Bell needs assistance", { timeout: 20000 });
   await m.p.waitForSelector("text=Online", { timeout: 20000 });
-  assert.equal((await n("select count(*)::int as n from records where title = 'Written with no signal'")).n, 1);
+  assert.deepEqual((await n("select data->'details'->>'kind' as kind, data->'details'->'people'->0->>'clothing' as coat from records where title = 'Written with no signal'")), { kind: "burglary", coat: "Grey coat" });
   assert.equal((await n("select count(*)::int as n from evidence where filename = 'door.png' and status = 'verified'")).n, 1);
   const lw = await n("select status, version from records where title = 'Tank farm'"); assert.equal(lw.status, "active"); assert.equal(lw.version, 2);
   assert.match((await n("select body from records where type = 'assistance_request'")).body, /Location: 51\.5/);
@@ -117,6 +120,12 @@ await step("the feed: a tick filters at once, and the search is on every page", 
   const { p, c } = await signIn("ruth@harbour.example", { width: 1360, height: 900 });
   await p.goto("/office"); await p.waitForTimeout(400); const all = await p.locator(".card").count(); await p.click("text=Serious or critical"); await p.waitForURL("**serious=1**"); await p.waitForFunction((n) => document.querySelectorAll(".card").length < n, all); assert.ok(await p.locator(".card").count());
   await p.goto("/office/people"); await p.fill(".sub input", "jamal"); await p.keyboard.press("Enter"); await p.waitForURL("**/office/records?q=jamal"); await p.waitForSelector("text=Forced shutter at Unit 12"); await p.click(".rail .more"); await p.click("#more >> text=Payroll"); await p.waitForURL("**/office/payroll"); await c.close();
+});
+await step("a manager reports an incident at a desk with a photo, then corrects it, and both are kept", async () => {
+  const { p, c } = await signIn("ruth@harbour.example", { width: 1360, height: 900 }); await p.click(".top >> text=Log incident"); await p.click(".kinds >> text=Theft"); await p.click(".footer .btn:has-text('Next')"); await p.waitForSelector("text=Choose the site"); await p.selectOption("#site", { index: 1 }); await p.click("text=Weapon seen or used"); await p.waitForSelector("text=Marked as serious"); await p.click(".footer .btn:has-text('Next')");
+  await p.click("text=Add a vehicle"); await p.fill("#plate0", "ab12 cde"); await p.click(".footer .btn:has-text('Next')"); await p.click("text=Add an item"); await p.fill("#item0", "Whisky"); await p.fill("#price0", "lots"); await p.click(".footer .btn:has-text('Next')"); await p.waitForSelector("text=write the value as a number"); await p.fill("#price0", "24.99"); await p.click(".footer .btn:has-text('Next')");
+  await p.fill("#body", "Two bottles went in a bag."); await p.setInputFiles("#files", { name: "till.png", mimeType: "image/png", buffer: Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("another picture")]) }); await p.click(".footer .btn:has-text('Next')"); await p.click("text=Send report"); await p.waitForURL((u) => /records\/[0-9a-f]{8}-/.test(u.pathname)); await p.waitForSelector("text=till.png"); await p.waitForSelector(".plate >> text=AB12 CDE");
+  await p.waitForTimeout(500); await p.click("text=Correct this record"); await p.click(".report .link:has-text('People and vehicles')"); await p.fill("#plate0", "AB12 CDF"); for (let i = 0; i < 3; i += 1) await p.click(".footer .btn:has-text('Next')"); await p.fill("#reason", "Read the last letter wrong"); await p.click("text=Save the correction"); await p.waitForSelector("main > .page .panel >> text=AB12 CDF"); await p.click("text=What it said before"); await p.waitForSelector("text=Vehicle: AB12 CDE"); await c.close();
 });
 await step("own sign-in on a phone: a link from an email, an authenticator app, its code next time, and a recovery code without the phone", async () => {
   const shot = async (p, name) => { if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/a-${name}.png`, fullPage: true }); }, c = await browser.newContext({ viewport: phone, baseURL: base }), p = await c.newPage(), email = "priya@harbour.example"; p.on("pageerror", (e) => errors.push(e.message));

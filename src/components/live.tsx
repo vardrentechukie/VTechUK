@@ -29,6 +29,7 @@ export function SignOut({ person }: { person?: string }) {
     }
     navigator.serviceWorker?.controller?.postMessage("forget");
     for (const key of Object.keys(localStorage)) if (key.startsWith("vardren.") && !key.startsWith("vardren.org")) localStorage.removeItem(key);
+    for (const key of Object.keys(sessionStorage)) if (key.startsWith("vardren.")) sessionStorage.removeItem(key);
     await fetch("/api/session", { method: "DELETE" }).catch(() => undefined);
     location.href = "/login";
   }
