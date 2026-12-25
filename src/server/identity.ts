@@ -2,7 +2,7 @@ import "server-only";
 import { getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { HttpError } from "./errors";
-import { allowGoogle, type GooglePerson } from "./google";
+import { allowGoogle, serviceToken, type GooglePerson } from "./google";
 
 /** Development sign-in exists only outside production builds, and only when switched on. */
 export const devMode = () => process.env.AUTH_MODE === "dev" && process.env.NODE_ENV !== "production";
@@ -70,16 +70,31 @@ export async function joinGoogle(tenantId: string | null, subject: string | null
   await auth.updateUser(user.uid, { emailVerified: true, providerToLink: { providerId: "google.com", uid: who.sub, email: who.email } });
 }
 
-/** Creates the sign-in for an invited person and returns a single-use link for choosing a password. Nobody ever sees a password. */
-export async function createAccount(tenantId: string | null, email: string, displayName: string): Promise<{ subject: string | null; link: string }> {
+/** Creates the sign-in for an invited person and returns a single-use link for choosing a password. The first administrator can also be given a temporary one. */
+export async function createAccount(tenantId: string | null, email: string, displayName: string, password?: string): Promise<{ subject: string | null; link: string }> {
   const base = process.env.PUBLIC_URL ?? "http://localhost:3000";
   if (devMode()) return { subject: null, link: `${base}/login` };
   const auth = authFor(tenantId);
   // Callers have checked that nobody here uses this email. An account that already has it was made by someone else, so it is never adopted.
   const stray = await auth.getUserByEmail(email).catch((error: { code?: string }) => { if (error.code === "auth/user-not-found") return null; throw error; });
   if (stray) await auth.deleteUser(stray.uid);
-  const user = await auth.createUser({ email, displayName });
+  const user = await auth.createUser({ email, displayName, /* The authenticator app cannot be set up on an unproven address, and there is no email step here to prove it. */ ...(password ? { password, emailVerified: true } : {}) });
   return { subject: user.uid, link: await auth.generatePasswordResetLink(email, { url: `${base}/login` }) };
+}
+export async function setPassword(tenantId: string | null, subject: string, password: string): Promise<void> {
+  if (devMode()) return;
+  const auth = authFor(tenantId);
+  await auth.updateUser(subject, { password, emailVerified: true });
+  await auth.revokeRefreshTokens(subject);
+}
+export const signedInBefore = async (tenantId: string | null, subject: string) => devMode() || Boolean((await authFor(tenantId).getUser(subject)).metadata.lastSignInTime);
+/** When this account's password last changed, in milliseconds. The admin library does not pass this on, so it is asked for directly. */
+export async function passwordChangedAt(tenantId: string | null, subject: string): Promise<number> {
+  if (devMode()) return 0;
+  const emulator = process.env.FIREBASE_AUTH_EMULATOR_HOST, host = emulator ? `http://${emulator}/identitytoolkit.googleapis.com` : "https://identitytoolkit.googleapis.com";
+  const r = await fetch(`${host}/v1/projects/${process.env.GCP_PROJECT_ID}/${tenantId ? `tenants/${tenantId}/` : ""}accounts:lookup`, { method: "POST", signal: AbortSignal.timeout(10_000), headers: { authorization: `Bearer ${emulator ? "owner" : await serviceToken()}`, "content-type": "application/json" }, body: JSON.stringify({ localId: [subject] }) });
+  if (!r.ok) throw new Error(`account lookup answered ${r.status}`);
+  return Number(((await r.json()) as { users?: { passwordUpdatedAt?: number }[] }).users?.[0]?.passwordUpdatedAt ?? 0);
 }
 export async function setAccountDisabled(tenantId: string | null, subject: string, disabled: boolean): Promise<void> {
   if (devMode()) return;

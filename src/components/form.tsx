@@ -5,7 +5,7 @@ import { post, type Reply } from "@/lib/client";
 
 export type Option = { value: string; label: string };
 export type FieldSpec = {
-  name: string; label: string; type?: "text" | "long" | "date" | "time" | "number" | "select" | "check" | "checks" | "email" | "money"; required?: boolean; options?: readonly Option[]; hint?: string;
+  name: string; label: string; type?: "text" | "long" | "date" | "time" | "number" | "select" | "check" | "checks" | "email" | "money" | "password"; required?: boolean; options?: readonly Option[]; hint?: string;
   value?: string | boolean | readonly string[]; wide?: boolean; placeholder?: string; /** Shown only while another field has this value. */ when?: { name: string; is: string };
 };
 type Once = { label: string; from: string };
@@ -41,7 +41,7 @@ export function Field({ spec, issue, values }: { spec: FieldSpec; issue?: string
   return <div className={`field ${spec.wide || spec.type === "long" ? "wide" : ""}`}><label htmlFor={id}>{spec.label}{!spec.required && spec.type !== "select" && <span className="muted" style={{ fontWeight: 400 }}> (optional)</span>}</label>
     {spec.type === "long" ? <textarea {...common} defaultValue={text} maxLength={20000} />
       : spec.type === "select" ? <select {...common} defaultValue={text}>{!spec.options?.some((o) => o.value === "") && !text && <option value="" disabled={spec.required}>Choose</option>}{spec.options?.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
-      : <input {...common} defaultValue={text} type={spec.type === "money" ? "text" : spec.type ?? "text"} inputMode={spec.type === "money" || spec.type === "number" ? "decimal" : undefined} step={spec.type === "number" ? "any" : undefined} autoComplete="off" />}
+      : <input {...common} defaultValue={text} type={spec.type === "money" ? "text" : spec.type ?? "text"} inputMode={spec.type === "money" || spec.type === "number" ? "decimal" : undefined} step={spec.type === "number" ? "any" : undefined} autoComplete={spec.type === "password" ? "new-password" : "off"} />}
     {below}</div>;
 }
 

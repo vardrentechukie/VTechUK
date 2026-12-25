@@ -11,11 +11,11 @@ const plain: Record<string, string> = {
   "auth/too-many-requests": "Too many attempts. Wait a few minutes and try again.", "auth/network-request-failed": "No connection. Check your signal and try again.", "auth/user-disabled": "This account has been switched off. Ask your administrator.",
   "auth/invalid-verification-code": "That code is not right. Use the newest code in your app.", "auth/code-expired": "That code has run out. Use the newest code in your app.", "auth/unverified-email": "Use the link in your invitation email first, then sign in.",
 };
-export function SignIn({ config, dev, platform, next }: { config: PublicConfig; dev: boolean; platform: boolean; next: string }) {
+export function SignIn({ config, dev, platform, changed, next }: { config: PublicConfig; dev: boolean; platform: boolean; changed: boolean; next: string }) {
   const auth = useRef<Auth | null>(null);
   const [step, setStep] = useState<Step>({ is: "details" });
   const [busy, setBusy] = useState(false);
-  const [said, setSaid] = useState<{ text: string; good?: boolean } | null>(null);
+  const [said, setSaid] = useState<{ text: string; good?: boolean } | null>(changed ? { text: "Your new password is saved. Sign in with it now.", good: true } : null);
   const [org, setOrg] = useState("");
   /** Known from last time, so it is shown, not asked for. */
   const [known, setKnown] = useState(false);

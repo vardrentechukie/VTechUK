@@ -9,6 +9,7 @@ import { platformPool, withTenant } from "./db";
 import { HttpError, notFoundError, refuse } from "./errors";
 import { createAccount, createTenant, setAccountDisabled } from "./identity";
 import { notify, peopleCovering } from "./notify";
+import { newPassword, setTemporary, startClock, temporaryHours } from "./passwords";
 import { need, needRecentSignIn, type PlatformAdmin, type Principal } from "./principal";
 
 export type PersonRow = { id: string; employee_no: string; display_name: string; email: string; job_title: string; role: Role; capabilities: string[]; site_ids: string[]; opted_out_on: string | null; team: string; starts_on: string | null; ends_on: string | null; active: boolean; joined: boolean };
@@ -22,8 +23,8 @@ const email = z.email("Enter a work email").transform((e) => e.toLowerCase());
 const day = z.iso.date().nullish().or(z.literal("").transform(() => null));
 const inOrder = (i: { startsOn?: string | null; endsOn?: string | null }) => { if (i.startsOn && i.endsOn && i.endsOn < i.startsOn) throw new HttpError(400, "The last day is before the first", { issues: [{ path: "endsOn", message: "The last day is before the first" }] }); };
 const personInput = { employeeNo: z.string().trim().max(40).default(""), displayName: z.string().trim().min(2).max(120), jobTitle: z.string().trim().max(100).default(""), role: z.enum(roles), capabilities: z.array(z.enum(personalGrants.map(([c]) => c) as [string, ...string[]])).default([]), siteIds: z.array(z.uuid()).default([]), optedOutOn: day, team: z.string().trim().max(60).default(""), startsOn: day, endsOn: day };
-async function queueInvite(db: PoolClient, org: string, to: string, name: string, slug: string, link: string) {
-  await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [org, JSON.stringify({ to, subject: `You have been added to Vardren by ${name}`, text: `Your organisation code is ${slug}. You need it each time you sign in.\n\nChoose your password with the link below. It works once and runs out quickly. If it has, go to ${process.env.PUBLIC_URL ?? ""}/login and choose "I have forgotten my password".`, link })]);
+async function queueInvite(db: PoolClient, org: string, to: string, name: string, slug: string, link: string, temporary = false) {
+  await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [org, JSON.stringify({ to, subject: `You have been added to Vardren by ${name}`, text: `Your organisation code is ${slug}. You need it each time you sign in.\n\n${temporary ? `Vardren has set a temporary password for you and will give it to you. It is not in this email. Sign in with it at ${process.env.PUBLIC_URL ?? ""}/login and choose your own within ${temporaryHours} hours.\n\nOr skip it: c` : "C"}hoose your password with the link below. It works once and runs out quickly. If it has, go to ${process.env.PUBLIC_URL ?? ""}/login and choose "I have forgotten my password".`, link })]);
 }
 /** Medical and intelligence clearance is asked for by one administrator and agreed by another. Returns what can be given straight away. */
 async function askClearance(db: PoolClient, p: Principal, personId: string, name: string, wanted: string[], has: string[]): Promise<string[]> {
@@ -143,8 +144,8 @@ export const platformHome = async () => ({
 const recent = (a: PlatformAdmin) => needRecentSignIn(a);
 const cap = z.union([z.literal("").transform(() => null), z.null(), z.coerce.number().int().min(1).max(100_000)]).default(null);
 export const platformActions = {
-  "org.create": { schema: z.object({ legalName: z.string().trim().min(3).max(160), slug: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{1,40}$/, "Use lower-case letters, numbers and dashes"), adminName: z.string().trim().min(2).max(120), adminEmail: email, /** Most guarding posts cannot be left empty, so this starts on. */ permanentPresence: z.boolean().default(true) }),
-    run: async (a: PlatformAdmin, i: { permanentPresence: boolean; legalName: string; slug: string; adminName: string; adminEmail: string }) => {
+  "org.create": { schema: z.object({ legalName: z.string().trim().min(3).max(160), slug: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{1,40}$/, "Use lower-case letters, numbers and dashes"), adminName: z.string().trim().min(2).max(120), adminEmail: email, password: z.literal("").transform(() => undefined).or(newPassword).optional(), /** Most guarding posts cannot be left empty, so this starts on. */ permanentPresence: z.boolean().default(true) }),
+    run: async (a: PlatformAdmin, i: { permanentPresence: boolean; legalName: string; slug: string; adminName: string; adminEmail: string; password?: string }) => {
       recent(a);
       // If an earlier try stopped part way, the organisation is there with nobody in it. The same code finishes it. Anyone at all in it means it is taken.
       const half = (await platformPool().query("select id, identity_tenant_id from organisations where slug = $1", [i.slug])).rows[0] as { id: string; identity_tenant_id: string | null } | undefined;
@@ -152,12 +153,13 @@ export const platformActions = {
       const tenant = half ? half.identity_tenant_id : await createTenant(i.legalName);
       const id = half?.id ?? (await platformPool().query("insert into organisations (legal_name, slug, identity_tenant_id) values ($1, $2, $3) returning id", [i.legalName, i.slug, tenant])).rows[0].id as string;
       if (half) await platformPool().query("update organisations set legal_name = $2 where id = $1", [id, i.legalName]);
-      const account = await createAccount(tenant, i.adminEmail, i.adminName);
+      const account = await createAccount(tenant, i.adminEmail, i.adminName, i.password);
       await withTenant(id, async (db) => {
         await db.query("update organisations set settings = settings || jsonb_build_object('permanentPresence', $2::boolean) where id = $1", [id, i.permanentPresence]);
         const person = (await db.query("insert into people (organisation_id, email, display_name, role, identity_subject) values ($1, $2, $3, 'administrator', $4) returning id", [id, i.adminEmail, i.adminName, account.subject])).rows[0].id;
         await db.query("insert into channels (organisation_id, name, kind, created_by) values ($1, 'Everyone', 'channel', $2), ($1, 'Announcements', 'announcement', $2)", [id, person]);
-        await queueInvite(db, id, i.adminEmail, i.legalName, i.slug, account.link);
+        if (i.password) await startClock(db, id, tenant, { id: person, subject: account.subject }, i.password, a.email);
+        await queueInvite(db, id, i.adminEmail, i.legalName, i.slug, account.link, Boolean(i.password));
         await writeAudit(db, id, null, "organisation.created", { type: "organisation", id }, { by: "Vardren platform" });
       });
       await platformAudit(a, "organisation.created", id, { slug: i.slug });
@@ -170,6 +172,7 @@ export const platformActions = {
       if (!done.rowCount) throw notFoundError("That organisation");
       await platformAudit(a, "organisation.changed", i.id, i);
     } },
+  "org.password": setTemporary,
   "support.redeem": { schema: z.object({ code: z.string().trim().min(10).max(80) }), run: async (a: PlatformAdmin, i: { code: string }) => {
       recent(a);
       await limit(`support:${a.email}`, 5, 900, platformPool());

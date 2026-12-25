@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { brand } from "@/config/brand";
 import { roleLabel } from "@/domain/access";
 import { registerKinds } from "@/domain/register-kinds";
+import { whenText } from "@/domain/time";
 import { counts } from "@/server/me";
 import type { Principal } from "@/server/principal";
 import { mayManage } from "@/server/registers";
@@ -41,5 +42,5 @@ export async function Shell({ p, children }: { p: Principal; children: ReactNode
     { id: "settings", label: "Settings", tabs: on(p.can("admin.manage"), { href: "/office/settings", label: "Settings" }, { href: "/office/audit", label: "Audit trail" }) },
   ];
   return <Frame sections={sections.filter((s) => s.tabs.length)} home="/" name={p.name} detail={`${roleLabel[p.role]}, ${p.organisationName}`} menu={<a href="/field">Open the field app</a>}
-    actions={<>{live && <a className="btn soft" href="/office/records/new?type=handover">Shift handover</a>}<a className="btn yellow" href="/office/records/new?type=incident"><Plus size={17} aria-hidden />Log incident</a></>}>{children}</Frame>;
+    actions={<>{live && <a className="btn soft" href="/office/records/new?type=handover">Shift handover</a>}<a className="btn yellow" href="/office/records/new?type=incident"><Plus size={17} aria-hidden />Log incident</a></>}>{p.passwordDue && <p className="note warnbox reminder no-print" role="status"><strong>You are using a temporary password.</strong> It stops working {whenText(p.passwordDue)}. <a href="/office/password">Choose your own</a></p>}{children}</Frame>;
 }
