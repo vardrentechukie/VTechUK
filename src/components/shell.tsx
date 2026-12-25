@@ -1,4 +1,4 @@
-import { Plus } from "lucide-react";
+import { Bell, Plus } from "lucide-react";
 import type { ReactNode } from "react";
 import { brand } from "@/config/brand";
 import { roleLabel } from "@/domain/access";
@@ -7,18 +7,19 @@ import { whenText } from "@/domain/time";
 import { counts } from "@/server/me";
 import type { Principal } from "@/server/principal";
 import { mayManage } from "@/server/registers";
-import { Rail, Tabs, type Section, type Tab } from "./chrome";
+import { Rail, SearchBox, Tabs, type Section, type Tab } from "./chrome";
 import { KeepPlace } from "./keep-place";
 import { SignOut } from "./live";
 import { initials } from "./ui";
 
-/** The window every signed-in desktop page sits in. */
-export function Frame({ sections, home, name, detail, actions, children, menu, more }: { sections: Section[]; home: string; name: string; detail: string; actions?: ReactNode; children: ReactNode; menu?: ReactNode; more?: ReactNode }) {
-  return <div className="window"><div className="railbox"><Rail sections={sections} more={more}><button type="button" className="me" popoverTarget="account" aria-label={`Your account: ${name}`}>{initials(name)}</button></Rail>
+/** Every signed-in desktop page: a black bar with the main menu, a row with this section's pages and the search, then the page. */
+export function Frame({ sections, home, name, detail, actions, children, menu, more, search, notes }: { sections: Section[]; home: string; name: string; detail: string; actions?: ReactNode; children: ReactNode; menu?: ReactNode; more?: ReactNode; search?: boolean; /** Unread notifications. Left out where there are none to have. */ notes?: number }) {
+  return <div className="window"><div className="railbox no-print"><Rail sections={sections} more={more} />
     <div id="account" popover="auto" className="account"><div className="stack"><p><strong>{name}</strong><br /><span className="muted small">{detail}</span></p>{menu}<div><SignOut /></div></div></div></div>
-    <div><header className="top no-print"><div className="row between"><a href={home}>
+    <div><header className="top no-print"><div className="mast"><a href={home}>
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img className="mark" src={brand.assets.wordmark} alt="Vardren home" width={122} height={26} /></a><div className="row">{actions}<button type="button" className="me" popoverTarget="account" aria-label={`Your account: ${name}`}>{initials(name)}</button></div></div><Tabs sections={sections} /></header>
+      <img className="mark" src={brand.assets.wordmarkReverse} alt="Vardren home" width={122} height={26} /></a><div className="row">{notes !== undefined && <a className="bell" href="/office/notifications" aria-label={notes ? `Notifications, ${notes} new` : "Notifications"}><Bell aria-hidden />{notes > 0 && <span className="dot" aria-hidden>{notes > 99 ? "99+" : notes}</span>}</a>}{actions}<button type="button" className="me" popoverTarget="account" aria-label={`Your account: ${name}`}>{initials(name)}</button></div></div>
+      <div className="sub"><Tabs sections={sections} />{search && <SearchBox />}</div></header>
       <main className="work" id="page"><KeepPlace of="page" />{children}</main></div></div>;
 }
 
@@ -29,7 +30,7 @@ export async function Shell({ p, children }: { p: Principal; children: ReactNode
   const on = (ok: boolean, ...tabs: Tab[]) => (ok ? tabs : []);
   const live = p.can("live.read"), records = (type: string, label: string) => ({ href: `/office/records?type=${type}`, label });
   const sections: Section[] = [
-    { id: "live", label: "Live", tabs: [...on(live, { href: "/control", label: "Live board" }), { href: "/office", label: "To do" }, records("incident", "Incidents"), records("assistance_request", "Assistance"), records("lone_worker_check", "Lone worker"), ...on(live, records("handover", "Handovers")), { href: "/office/records", label: "All records" }] },
+    { id: "live", label: "Live", tabs: [{ href: "/office", label: "Feed" }, ...on(live, { href: "/control", label: "Live board" }), { href: "/office/todo", label: "To do" }, records("incident", "Incidents"), records("assistance_request", "Assistance"), records("lone_worker_check", "Lone worker"), ...on(live, records("handover", "Handovers")), { href: "/office/records", label: "All records" }] },
     { id: "people", label: "People", tabs: [{ href: "/office/people", label: "People" }, ...kinds("People")] },
     { id: "shifts", label: "Shifts", tabs: p.can("workforce.manage") ? [{ href: "/office/shifts", label: "Rota" }, { href: "/office/shifts/build", label: "Build a rota" }, { href: "/office/shifts/open", label: "Open shifts and swaps" }, { href: "/office/shifts/coverage", label: "Coverage" }, { href: "/office/shifts/attendance", label: "Attendance" }, { href: "/office/shifts/problems", label: "Exceptions" }, { href: "/office/shifts/setup", label: "Templates" }] : [{ href: "/office/shifts", label: "Shifts" }] },
     { id: "operations", label: "Operations", tabs: [...kinds("Operations"), ...on(p.can("ops.manage"), { href: "/office/patrol-tags", label: "Patrol tags" })] },
@@ -42,6 +43,6 @@ export async function Shell({ p, children }: { p: Principal; children: ReactNode
     { id: "reports", label: "Reports", tabs: [...on(p.can("reports.read"), { href: "/office/reports", label: "Reports" }), ...on(p.can("theo.use") && p.has("theo"), { href: "/office/theo", label: "Ask Theo" })] },
     { id: "settings", label: "Settings", tabs: on(p.can("admin.manage"), { href: "/office/settings", label: "Settings" }, { href: "/office/audit", label: "Audit trail" }) },
   ];
-  return <Frame sections={sections.filter((s) => s.tabs.length)} home="/" name={p.name} detail={`${roleLabel[p.role]}, ${p.organisationName}`} menu={<><a href="/office/security">Your sign-in</a><a href="/field">Open the field app</a></>} more={live && <a className="btn soft" href="/office/records/new?type=handover">Shift handover</a>}
-    actions={<>{live && <a className="btn soft wideonly" href="/office/records/new?type=handover">Shift handover</a>}<a className="btn yellow" href="/office/records/new?type=incident"><Plus size={17} aria-hidden />Log incident</a></>}>{p.passwordDue && <p className="note warnbox reminder no-print" role="status"><strong>You are using a temporary password.</strong> It stops working {whenText(p.passwordDue)}. <a href="/office/password">Choose your own</a></p>}{children}</Frame>;
+  return <Frame sections={sections.filter((s) => s.tabs.length)} home="/" search notes={n.notes} name={p.name} detail={`${roleLabel[p.role]}, ${p.organisationName}`} menu={<><a href="/office/security">Your sign-in</a><a href="/field">Open the field app</a></>} more={live && <a className="btn soft" href="/office/records/new?type=handover">Shift handover</a>}
+    actions={<>{live && <a className="btn onbar wideonly" href="/office/records/new?type=handover">Shift handover</a>}<a className="btn yellow" href="/office/records/new?type=incident"><Plus size={17} aria-hidden />Log incident</a></>}>{p.passwordDue && <p className="note warnbox reminder no-print" role="status"><strong>You are using a temporary password.</strong> It stops working {whenText(p.passwordDue)}. <a href="/office/password">Choose your own</a></p>}{children}</Frame>;
 }

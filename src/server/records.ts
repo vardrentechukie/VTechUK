@@ -32,7 +32,7 @@ export function visible(p: Principal, first: number): { sql: string; params: unk
 const select = `select r.*, s.name as site_name, a.display_name as author_name, h.display_name as assignee_name
   from records r join people a on a.id = r.author_id left join people h on h.id = r.assignee_id left join sites s on s.id = r.site_id`;
 
-export type RecordFilter = { types?: readonly RecordType[]; statuses?: readonly RecordStatus[]; siteId?: string; text?: string; mine?: boolean; limit?: number };
+export type RecordFilter = { types?: readonly RecordType[]; statuses?: readonly RecordStatus[]; siteId?: string; text?: string; mine?: boolean; /** Serious or critical only. */ serious?: boolean; /** Only those with files attached. */ files?: boolean; limit?: number };
 export async function findRecords(db: PoolClient, p: Principal, f: RecordFilter = {}): Promise<RecordRow[]> {
   const v = visible(p, 1);
   const params = [...v.params];
@@ -42,10 +42,24 @@ export async function findRecords(db: PoolClient, p: Principal, f: RecordFilter 
   if (f.statuses) add((n) => `r.status = any(${n})`, f.statuses); else where += " and r.status <> 'archived'";
   if (f.siteId) add((n) => `r.site_id = ${n}`, f.siteId);
   if (f.mine) add((n) => `r.author_id = ${n}`, p.id);
-  if (f.text) add((n) => `(r.title || ' ' || r.reference || ' ' || r.body) ilike ${n}`, `%${f.text.replace(/[\\%_]/g, "\\$&")}%`);
+  if (f.serious) where += " and r.priority <> 'normal'";
+  if (f.files) where += " and exists (select 1 from evidence e where e.record_id = r.id and e.status <> 'uploading')";
+  if (f.text) add((n) => `(r.title || ' ' || r.reference || ' ' || r.body || ' ' || a.display_name || ' ' || coalesce(s.name, '')) ilike ${n}`, `%${f.text.replace(/[\\%_]/g, "\\$&")}%`);
   return (await db.query<RecordRow>(`${select} where ${where} order by r.updated_at desc limit ${Math.min(f.limit ?? 200, 1000)}`, params)).rows;
 }
 export const listRecords = (p: Principal, f?: RecordFilter) => inTenant(p, ({ db }) => findRecords(db, p, f));
+
+/** What a card in the feed shows beside the record itself: how many files it has, and the records linked to it that this person may also read. */
+export type Beside = { files: Map<string, number>; linked: Map<string, RecordRow[]> };
+export const besides = (p: Principal, rows: readonly RecordRow[]): Promise<Beside> => inTenant(p, async ({ db }) => {
+  const ids = rows.map((r) => r.id), files = new Map<string, number>(), linked = new Map<string, RecordRow[]>();
+  if (!ids.length) return { files, linked };
+  for (const x of (await db.query("select record_id, count(*)::int as n from evidence where record_id = any($1) and status <> 'uploading' group by record_id", [ids])).rows) files.set(x.record_id, x.n);
+  const pairs = (await db.query("select a, b from record_links where a = any($1) or b = any($1)", [ids])).rows as { a: string; b: string }[], v = visible(p, 2);
+  const others = pairs.length ? new Map((await db.query<RecordRow>(`${select} where r.id = any($1) and ${v.sql}`, [[...new Set(pairs.flatMap((x) => [x.a, x.b]))], ...v.params])).rows.map((r) => [r.id, r])) : new Map<string, RecordRow>();
+  for (const { a, b } of pairs) for (const [one, other] of [[a, b], [b, a]]) { const r = others.get(other); if (r && ids.includes(one)) linked.set(one, [...(linked.get(one) ?? []), r]); }
+  return { files, linked };
+});
 
 /** One record this person may read, or a refusal that does not reveal whether it exists. */
 export async function loadRecord(db: PoolClient, p: Principal, id: string, lock = false): Promise<RecordRow> {

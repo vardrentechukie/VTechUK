@@ -1,7 +1,7 @@
 "use client";
-import { BarChart3, BookOpen, Building2, CalendarRange, Eye, FileText, Menu, MessageCircle, PoundSterling, Settings, ShieldCheck, Target, Users } from "lucide-react";
+import { BarChart3, BookOpen, Building2, CalendarRange, Eye, FileText, Menu, MessageCircle, PoundSterling, Search, Settings, ShieldCheck, Target, Users } from "lucide-react";
 import { usePathname, useSearchParams } from "next/navigation";
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 
 const icons = { live: Target, people: Users, shifts: CalendarRange, operations: BookOpen, compliance: ShieldCheck, messages: MessageCircle, documents: FileText, intelligence: Eye, clients: Building2, payroll: PoundSterling, reports: BarChart3, settings: Settings };
 export type Tab = { href: string; label: string; count?: number };
@@ -9,7 +9,7 @@ export type Section = { id: keyof typeof icons; label: string; tabs: Tab[] };
 
 /** The tab for the page being shown: an exact match with its query first, then the closest parent address. */
 function useHere(sections: readonly Section[]): { section?: Section; tab?: Tab } {
-  const path = usePathname(), type = useSearchParams().get("type");
+  const path = usePathname(), types = useSearchParams().getAll("type"), type = types.length === 1 ? types[0] : null;
   let best: { section?: Section; tab?: Tab; score: number } = { score: 0 };
   for (const section of sections) for (const tab of section.tabs) {
     const [base, query] = tab.href.split("?");
@@ -21,19 +21,24 @@ function useHere(sections: readonly Section[]): { section?: Section; tab?: Tab }
   }
   return best;
 }
-/** On a phone the bar holds four sections and a More button, so the ones used most on the move come first. */
+/** The sections used most come first. A phone shows four and a computer six; the rest are behind More. */
 const first = ["live", "shifts", "messages", "people"];
-export function Rail({ sections, children, more }: { sections: readonly Section[]; children: ReactNode; /** Shown under the rest of the menu on a phone. */ more?: ReactNode }) {
+export function Rail({ sections, more }: { sections: readonly Section[]; /** Shown under the rest of the menu. */ more?: ReactNode }) {
   const { section } = useHere(sections);
-  const main = [...first.filter((id) => sections.some((s) => s.id === id)), ...sections.map((s) => s.id).filter((id) => !first.includes(id))].slice(0, 4);
-  const rest = sections.filter((s) => !main.includes(s.id)), news = (s: Section) => s.tabs.reduce((sum, t) => sum + (t.count ?? 0), 0);
-  const link = (s: Section, cls?: string) => { const Icon = icons[s.id], n = news(s); return <a key={s.id} className={cls} href={s.tabs[0].href} title={s.label} aria-label={n ? `${s.label}, ${n} new` : s.label} aria-current={section?.id === s.id ? "true" : undefined}><span className="icon"><Icon aria-hidden />{n > 0 && <span className="dot" aria-hidden>{n > 99 ? "99+" : n}</span>}</span><span className="name" aria-hidden>{s.label}</span></a>; };
-  return <><nav className="rail" aria-label="Main">{sections.map((s) => link(s, main.includes(s.id) ? undefined : "extra"))}
-    {(rest.length > 0 || more) && <button type="button" className="more" popoverTarget="more" aria-current={rest.some((s) => s.id === section?.id) ? "true" : undefined}><span className="icon"><Menu aria-hidden /></span><span className="name">More</span></button>}{children}</nav>
-    <div id="more" popover="auto" className="sheetmenu">{rest.length > 0 && <nav aria-label="More">{rest.map((s) => link(s))}</nav>}{more}</div></>;
+  const all = [...first.flatMap((id) => sections.filter((s) => s.id === id)), ...sections.filter((s) => !first.includes(s.id))], rest = all.slice(4), news = (s: Section) => s.tabs.reduce((sum, t) => sum + (t.count ?? 0), 0);
+  const link = (s: Section, cls?: string) => { const Icon = icons[s.id], n = news(s); return <a key={s.id} className={cls} href={s.tabs[0].href} aria-label={n ? `${s.label}, ${n} new` : s.label} aria-current={section?.id === s.id ? "true" : undefined}><span className="icon"><Icon aria-hidden />{n > 0 && <span className="dot" aria-hidden>{n > 99 ? "99+" : n}</span>}</span><span className="name" aria-hidden>{s.label}</span></a>; };
+  const hidden = (from: number) => all.slice(from).some((s) => s.id === section?.id);
+  return <><nav className="rail" aria-label="Main">{all.slice(0, 6).map((s, i) => link(s, i > 3 ? "fifth" : undefined))}
+    {(rest.length > 0 || more) && <button type="button" className={`more ${all.length > 6 ? "" : "narrow"}`} popoverTarget="more" aria-current={hidden(6) ? "true" : hidden(4) ? "step" : undefined}><span className="icon"><Menu aria-hidden /></span><span className="name">More</span></button>}</nav>
+    <div id="more" popover="auto" className="sheetmenu">{rest.length > 0 && <nav aria-label="More">{rest.map((s, i) => link(s, i < 2 ? "fifth" : undefined))}</nav>}{more}</div></>;
 }
 export function Tabs({ sections }: { sections: readonly Section[] }) {
   const { section, tab } = useHere(sections);
   if (!section) return null;
   return <nav className="pills" aria-label={section.label}>{section.tabs.map((t) => <a key={t.href} href={t.href} aria-current={t === tab ? "page" : undefined}>{t.label}{!!t.count && <span className="count">{t.count}</span>}</a>)}</nav>;
+}
+/** Always in the same place. It looks through every record this person may read. */
+export function SearchBox() {
+  const q = useSearchParams().get("q") ?? "", here = ["/office/records", "/office"].includes(usePathname()), id = useId();
+  return <form className="find" action="/office/records" role="search"><Search aria-hidden /><label className="sr" htmlFor={id}>Search records</label><input key={here ? q : ""} id={id} type="search" name="q" defaultValue={here ? q : ""} placeholder="Search people, sites, words or a reference" /><button>Search</button></form>;
 }

@@ -1,35 +1,34 @@
 import type { Metadata } from "next";
-import { daysUntil, registerKinds } from "@/domain/register-kinds";
-import { dateText, fromLondon, addDays, localParts, timeText, whenText } from "@/domain/time";
+import { addDays, fromLondon, localParts, timeText } from "@/domain/time";
 import { Live } from "@/components/live";
-import { typeDef } from "@/domain/record-input";
-import { Empty, Head, Panel, State } from "@/components/ui";
+import { SearchBox } from "@/components/chrome";
+import { readFilter, RecordFeed, RecordFilters, type Query } from "@/components/record-feed";
+import { Empty, Panel, State } from "@/components/ui";
 import { inTenant } from "@/server/action";
 import { signedIn } from "@/server/principal";
-import { findItems, mayManage } from "@/server/registers";
-import { findRecords } from "@/server/records";
+import { besides, findRecords } from "@/server/records";
 import { findShifts } from "@/server/shifts";
-export const metadata: Metadata = { title: "To do" };
-export default async function Today() {
-  const p = await signedIn(), now = new Date(), day = localParts(now).date;
-  const d = await inTenant(p, async ({ db }) => {
-    const items = async (id: string, status: string) => { const k = registerKinds.find((x) => x.id === id)!; return mayManage(p, k) ? (await findItems(db, p, id, { status })).map((i) => ({ ...i, k })) : []; };
-    const expiring = [];
-    for (const k of registerKinds.filter((x) => x.group === "Compliance" && mayManage(p, x))) expiring.push(...(await findItems(db, p, k.id)).filter((i) => i.expires_on && i.status !== "withdrawn" && daysUntil(i.expires_on, now) <= 30).map((i) => ({ ...i, k })));
-    return { review: p.can("record.review") ? (await findRecords(db, p, { statuses: ["pending"] })).filter((r) => r.author_id !== p.id && r.type !== "handover") : [], overdue: await findRecords(db, p, { statuses: ["overdue"] }), help: await findRecords(db, p, { types: ["assistance_request"], statuses: ["active"] }),
-      requests: [...(await items("leave", "submitted")), ...(await items("expense", "submitted"))], expiring: expiring.sort((a, b) => a.expires_on!.localeCompare(b.expires_on!)),
-      hours: p.can("workforce.manage") ? await findShifts(db, p, { from: new Date(now.getTime() - 60 * 86_400_000), to: now, statuses: ["finished", "missed"] }) : [], shifts: await findShifts(db, p, { from: fromLondon(day, "00:00"), to: fromLondon(addDays(day, 1), "00:00") }) };
-  });
-  const urgent = d.overdue.length + d.help.length, total = d.review.length + d.requests.length + d.hours.length;
-  return <><Live topics={["records", "shifts", "notifications"]} /><Head title="To do" actions={<a className="btn" href="/office/records/new">New record</a>}>{urgent ? `${urgent} live alert${urgent === 1 ? "" : "s"} now. ` : ""}{total ? `${total} thing${total === 1 ? "" : "s"} waiting for a decision.` : "Nothing is waiting for a decision."}</Head>
-    <div className="page">
-      {urgent > 0 && <a className="note bad strong" href={p.can("live.read") ? "/control" : "/office/records"}>{d.help.length > 0 && `${d.help.length} request${d.help.length === 1 ? "" : "s"} for assistance. `}{d.overdue.length > 0 && `${d.overdue.length} overdue lone-worker check${d.overdue.length === 1 ? "" : "s"}. `}Open the control room.</a>}
-      <div className="split"><div className="stack">
-        <Panel title="Records to review" flush>{d.review.length ? <ul className="list">{d.review.slice(0, 12).map((r) => <li key={r.id}><span><a className="strong" href={`/office/records/${r.id}`}>{r.title}</a><span className="small muted" style={{ display: "block" }}>{typeDef(r.type).label}{r.site_name && `, ${r.site_name}`}. {r.author_name}, {whenText(r.occurred_at)}</span></span>{r.priority !== "normal" && <span className={`state ${r.priority === "critical" ? "bad" : "warn"}`}>{r.priority === "critical" ? "Critical" : "Serious"}</span>}</li>)}</ul> : <Empty>Nothing to review.</Empty>}</Panel>
-        {d.requests.length > 0 && <Panel title="Requests to decide" flush><ul className="list">{d.requests.map((i) => <li key={i.id}><span><a className="strong" href={`/office/registers/${i.kind}/${i.id}`}>{i.person_name}: {i.title}</a><span className="small muted" style={{ display: "block" }}>{i.data.startDate ? `${dateText(String(i.data.startDate))} to ${dateText(String(i.data.endDate))}` : i.k.label}</span></span><State is={i.status} kind={i.k} /></li>)}</ul></Panel>}
-        {d.hours.length > 0 && <Panel title="Hours to approve" flush><ul className="list">{d.hours.slice(0, 8).map((s) => <li key={s.id}><span><a className="strong" href={`/office/shifts/attendance#${s.id}`}>{s.person_name}</a><span className="small muted" style={{ display: "block" }}>{s.site_name}, {whenText(s.starts_at)}</span></span><State is={s.status} /></li>)}</ul></Panel>}
-      </div><div className="stack">
-        <Panel title="On today" flush>{d.shifts.length ? <ul className="list">{d.shifts.filter((s) => s.status !== "cancelled").map((s) => <li key={s.id}><span><strong>{s.person_name}</strong><span className="small muted" style={{ display: "block" }}>{s.site_name}, {timeText(s.starts_at)} to {timeText(s.ends_at)}</span></span><State is={s.status} /></li>)}</ul> : <Empty>No shifts today.</Empty>}</Panel>
-        {d.expiring.length > 0 && <Panel title="Expired or running out" flush><ul className="list">{d.expiring.slice(0, 10).map((i) => { const left = daysUntil(i.expires_on!, now); return <li key={i.id}><span><a className="strong" href={`/office/registers/${i.kind}/${i.id}`}>{i.person_name ?? i.site_name ?? i.title}</a><span className="small muted" style={{ display: "block" }}>{i.title}</span></span><span className={`state ${left < 0 ? "bad" : "warn"}`}>{left < 0 ? `${-left} day${left === -1 ? "" : "s"} ago` : left === 0 ? "Today" : `${left} day${left === 1 ? "" : "s"}`}</span></li>; })}</ul></Panel>}
-      </div></div></div></>;
+export const metadata: Metadata = { title: "Feed" };
+const step = 25;
+export default async function Feed({ searchParams }: { searchParams: Promise<Query> }) {
+  const p = await signedIn(), q = await searchParams, f = readFilter(p, q), now = new Date(), { date: day, time } = localParts(now), wanted = Math.min(Math.max(Number(q.n) || step, step), 200);
+  const d = await inTenant(p, async ({ db }) => ({
+    rows: await findRecords(db, p, { ...f, limit: wanted + 1 }), alerts: await findRecords(db, p, { types: ["lone_worker_check", "assistance_request"], statuses: ["active", "overdue"] }),
+    review: p.can("record.review") ? (await findRecords(db, p, { statuses: ["pending"] })).filter((r) => r.author_id !== p.id && r.type !== "handover").length : 0,
+    shifts: (await findShifts(db, p, { from: fromLondon(day, "00:00"), to: fromLondon(addDays(day, 1), "00:00") })).filter((s) => s.status !== "cancelled"),
+  }));
+  const rows = d.rows.slice(0, wanted), beside = await besides(p, rows), help = d.alerts.filter((r) => r.type === "assistance_request").length, late = d.alerts.filter((r) => r.type === "lone_worker_check" && (r.status === "overdue" || r.due_at! < now)).length;
+  const more = new URLSearchParams(Object.entries(q).flatMap(([k, v]) => (k === "n" || v === undefined ? [] : (Array.isArray(v) ? v : [v]).map((x) => [k, x] as [string, string])))); more.set("n", String(wanted + step));
+  return <><Live topics={["records", "shifts", "notifications"]} />
+    <header className="head"><div><h1>{time < "12:00" ? "Good morning" : time < "18:00" ? "Good afternoon" : "Good evening"}, {p.name.split(" ")[0]}</h1><p>Here is the latest from {p.sites.length === 1 ? p.sites[0].name : p.role === "administrator" ? "every site" : "your sites"}.</p></div></header>
+    <div className="page feed"><div className="stack">
+      <div className="phoneonly"><SearchBox /></div>
+      {help + late > 0 && <a className="note bad strong" href={p.can("live.read") ? "/control" : "/office/todo"}>{help > 0 && `${help} request${help === 1 ? "" : "s"} for assistance. `}{late > 0 && `${late} overdue lone-worker check${late === 1 ? "" : "s"}. `}{p.can("live.read") ? "Open the live board." : "Open your to-do list."}</a>}
+      {rows.length ? <RecordFeed rows={rows} beside={beside} now={now} /> : <Panel flush><Empty>{f.on ? "Nothing matches these filters." : "Nothing has been recorded yet. Log an incident and it will appear here."}</Empty></Panel>}
+      {d.rows.length > wanted && wanted < 200 && <a className="btn quiet" href={`/office?${more}`}>Show more</a>}
+    </div><aside className="stack" aria-label="Filters and today">
+      {d.review > 0 && <a className="panel waiting" href="/office/todo"><strong>{d.review}</strong><span>{d.review === 1 ? "record is" : "records are"} waiting for your review</span></a>}
+      <RecordFilters p={p} f={f} to="/office" />
+      <Panel title="On today" flush>{d.shifts.length ? <><ul className="list">{d.shifts.slice(0, 6).map((s) => <li key={s.id}><span><strong>{s.person_name}</strong><span className="small muted" style={{ display: "block" }}>{s.site_name}, {timeText(s.starts_at)} to {timeText(s.ends_at)}</span></span><State is={s.status} /></li>)}</ul>{d.shifts.length > 6 && <p className="small" style={{ padding: "0 20px 16px" }}><a href="/office/shifts">See all {d.shifts.length}</a></p>}</> : <Empty>No shifts today.</Empty>}</Panel>
+    </aside></div></>;
 }
