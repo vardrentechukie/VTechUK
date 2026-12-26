@@ -92,7 +92,8 @@ const create = action(z.object({ kind: z.string(), data: z.record(z.string(), z.
   intelGate(p, k);
   const manage = mayManage(p, k);
   if (!manage && k.self !== "create") throw refuse();
-  const data = parse(dataSchema(k), input.data);
+  const data = parse(dataSchema(k), input.data) as Record<string, unknown>;
+  if (!manage) for (const f of k.fields) if (f.office) delete data[f.key];
   const personId = k.person ? (manage ? input.personId ?? null : p.id) : null;
   if (k.person && k.self && !personId) throw new HttpError(400, "Choose the person this is about");
   await checkPersonInReach(db, p, personId);

@@ -19,6 +19,7 @@ export type Principal = {
   name: string; email: string; role: Role; can: (c: Capability) => boolean; has: (m: ModuleId) => boolean;
   /** Intelligence is open for this person for now, because they have said why. */ intelOpen: boolean;
   siteIds: string[]; sites: { id: string; name: string }[]; authTime: number;
+  /** Whether they may see open shifts and offer their own to colleagues. */ seesOpen: boolean; maySwap: boolean;
   /** Set while they still use a password someone else chose. It stops working then. */ passwordDue: Date | null;
 };
 
@@ -35,12 +36,12 @@ export async function principalFromCookie(cookie: string | undefined): Promise<P
         where p.active and o.status = 'active' and p.id = $1`, [claims.who])).rows[0];
     if (!person) return null;
     const caps = capabilitiesFor(person.role, person.capabilities);
-    if (codesRequired() && !claims.secondFactor && person.role !== "officer") return null;
+    if (codesRequired() && !claims.secondFactor && (person.role !== "officer" || person.mfa_required)) return null;
     const wide = person.role === "administrator";
     const sites = (await db.query("select id, name from sites where active and ($1 or id = any($2::uuid[])) order by name", [wide, person.site_ids])).rows;
     return {
       id: person.id, organisationId: claims.realm, session: claims.session, organisationName: person.legal_name, organisationSlug: person.slug, settings: person.settings,
-      name: person.display_name, email: person.email, role: person.role, intelOpen: caps.has("intel.use") && person.intel_open, siteIds: sites.map((s: { id: string }) => s.id), sites, authTime: claims.authTime, passwordDue: person.password_due,
+      name: person.display_name, email: person.email, role: person.role, intelOpen: caps.has("intel.use") && person.intel_open, siteIds: sites.map((s: { id: string }) => s.id), sites, authTime: claims.authTime, passwordDue: person.password_due, seesOpen: person.sees_open, maySwap: person.may_swap,
       can: (c) => caps.has(c), has: (m) => person.modules.includes(m),
     };
   });

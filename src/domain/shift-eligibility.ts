@@ -10,7 +10,7 @@ import { averagingWeeks, weekHours, workingTimeConflicts, type Worked } from "./
 export type Conflict = { rule: string; message: string; blocking: boolean };
 export type Held = Worked & { id: string; siteId: string };
 export type Item = { kind: string; title: string; status: string; data: Record<string, unknown>; siteId: string | null; expires: string | null };
-export type PersonFacts = { name: string; active: boolean; everySite: boolean; siteIds: readonly string[]; startsOn: string | null; endsOn: string | null; optedOut: boolean; others: readonly Held[]; items: readonly Item[] };
+export type PersonFacts = { name: string; active: boolean; /** Applicant, onboarding, active, suspended or left. */ stage?: string; everySite: boolean; siteIds: readonly string[]; startsOn: string | null; endsOn: string | null; optedOut: boolean; others: readonly Held[]; items: readonly Item[] };
 export type SiteFacts = { licenceType: string; inductionRequired: boolean };
 /** `people` and `compliance` say whether the organisation uses those modules. An empty register they never asked for must not stop a rota. */
 export type Rules = { permanentPresence: boolean; people: boolean; compliance: boolean; minRestHours: number; maxShiftHours: number };
@@ -22,7 +22,8 @@ export function judge(c: Candidate, f: PersonFacts, site: SiteFacts, rules: Rule
   const stop = (rule: string, message: string) => out.push({ rule, message, blocking: true }), warn = (rule: string, message: string) => out.push({ rule, message, blocking: false });
   const day = localParts(c.start).date, last = localParts(c.end).date, others = f.others.filter((o) => !c.except?.includes(o.id));
 
-  if (!f.active) stop("inactive", "They no longer work here.");
+  if (!f.active) stop("inactive", f.stage === "suspended" ? "They are suspended." : f.stage === "applicant" ? "They are an applicant and have not been taken on." : "They no longer work here.");
+  else if (f.stage === "onboarding") warn("onboarding", "They are still being taken on, and are not marked as ready to work.");
   if (f.startsOn && day < f.startsOn) stop("employment", "They have not started work by then.");
   if (f.endsOn && last > f.endsOn) stop("employment", "They will have left by then.");
   if (!f.everySite && !f.siteIds.includes(c.siteId)) stop("site", "They are not assigned to that site. Add the site to their profile first.");

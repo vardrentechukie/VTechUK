@@ -3,9 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { amountForMinutes, pickRate, type RateRecord } from "@/domain/pay-calc";
-import { MAX_CYCLE, MAX_ROWS, coverTotals, coverage, generate, londonShape, paidMinutes, shiftKinds, span, wholeWeeks, type Cover, type Requirement, type ShiftKind, type Slot, type Stretch } from "@/domain/roster";
+import { MAX_CYCLE, MAX_ROWS, coverTotals, coverage, generate, londonShape, mondayOf, paidMinutes, shiftKinds, span, wholeWeeks, type Cover, type Requirement, type ShiftKind, type Slot, type Stretch } from "@/domain/roster";
 import { judge, type Held } from "@/domain/shift-eligibility";
-import { addDays, dayText, fromLondon, localParts, timeText } from "@/domain/time";
+import { addDays, dateText, dayText, fromLondon, hoursText, localParts, timeText } from "@/domain/time";
 import { action, inTenant, type Ctx } from "./action";
 import { checkPeople, loadFacts, loadSites, lockPeople, rulesFor, type Conflict, type OrgRules } from "./eligibility";
 import { HttpError, notFoundError, refuse } from "./errors";
@@ -22,6 +22,13 @@ const manages = (p: Principal, siteId: string) => { need(p, "workforce.manage");
 
 // Checking and saving many shifts at once --------------------------------------------------------------------------------------------------
 
+/** A locked rota is settled: nothing is added, moved, cancelled or taken away up to that day. Finding cover is still allowed, so a locked shift never goes unfilled. */
+async function notLocked(db: PoolClient, list: readonly { siteId: string; start: Date }[]) {
+  const first = new Map<string, Date>();
+  for (const x of list) if (!first.has(x.siteId) || x.start < first.get(x.siteId)!) first.set(x.siteId, x.start);
+  for (const r of (await db.query("select id, name, to_char(rota_locked_to, 'YYYY-MM-DD') as day from sites where id = any($1::uuid[]) and rota_locked_to is not null for share", [[...first.keys()]])).rows)
+    if (localParts(first.get(r.id)!).date <= r.day) throw new HttpError(409, `The rota at ${r.name} is locked up to ${dateText(r.day)}. An administrator can unlock it.`, { code: "locked" });
+}
 type Details = { siteId: string; role: string; qualifications: string[]; instructions: string; overtime: boolean };
 type Row = { key: string; personId: string | null; date: string; start: string; end: string; breakMinutes: number; kind: ShiftKind; role?: string; qualifications?: string[]; instructions?: string; overtime?: boolean };
 type Planned = Details & { key: string; personId: string | null; start: Date; end: Date; breakMinutes: number; kind: ShiftKind; problems: Conflict[] };
@@ -102,11 +109,13 @@ async function tellNew(db: PoolClient, org: string, saved: readonly Saved[]) {
   for (const many of [false, true]) for (const near of [false, true]) await notify(db, org, [...by].filter(([, d]) => d.length > 1 === many && d.some(soon) === near).map(([id]) => id), { title: many ? "You have new shifts" : "You have a new shift", href: "/field/shifts", now: near });
 }
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+/** Each different problem once, the ones that stop a shift first. */
+const found = (list: readonly Planned[]): Conflict[] => [...new Map(list.flatMap((x) => x.problems).map((c) => [`${c.rule} ${c.message}`, c])).values()].sort((a, b) => Number(b.blocking) - Number(a.blocking)).slice(0, 20);
 /** Refuses anything blocked, and warnings nobody has given a reason for. */
 function clear(list: readonly Planned[], reason: string) {
   const blocked = list.filter((x) => x.problems.some((c) => c.blocking)), warned = list.filter((x) => x.problems.length), text = (x: Planned, blocking: boolean) => x.problems.filter((c) => c.blocking === blocking).map((c) => c.message).join(" ");
-  if (blocked.length) throw new HttpError(409, list.length === 1 ? text(blocked[0], true) : `${plural(blocked.length, "shift")} cannot be saved. The first: ${dayText(blocked[0].start)}. ${text(blocked[0], true)}`, { code: "blocked" });
-  if (warned.length && reason.length < 5) throw new HttpError(409, `${list.length === 1 ? text(warned[0], false) : `${plural(warned.length, "shift")} ${warned.length === 1 ? "has" : "have"} a warning.`} Give a reason to go ahead.`, { code: "warnings", issues: [{ path: "reason", message: "Say why this is all right to go ahead" }] });
+  if (blocked.length) throw new HttpError(409, list.length === 1 ? text(blocked[0], true) : `${plural(blocked.length, "shift")} cannot be saved. The first: ${dayText(blocked[0].start)}. ${text(blocked[0], true)}`, { code: "blocked", conflicts: found(blocked) });
+  if (warned.length && reason.length < 5) throw new HttpError(409, `${list.length === 1 ? text(warned[0], false) : `${plural(warned.length, "shift")} ${warned.length === 1 ? "has" : "have"} a warning.`} Give a reason to go ahead.`, { code: "warnings", conflicts: found(warned), issues: [{ path: "reason", message: "Say why this is all right to go ahead" }] });
 }
 
 const createRun = action(planInput.extend({ id: z.uuid(), publish: z.boolean(), reason: reasonText, source: z.enum(["pattern", "copy"]).default("pattern"), templateId: orNone(z.uuid()) }), async ({ p, db, audit }, i) => {
@@ -118,6 +127,7 @@ const createRun = action(planInput.extend({ id: z.uuid(), publish: z.boolean(), 
   if (made) { if (made.created_by !== p.id || made.fingerprint !== fingerprint) throw new HttpError(409, "That rota has already been saved with different shifts. Start a new one."); return { id, shifts: made.shifts_made, minutes: made.minutes, published: made.published, repeat: true }; }
   await lockPeople(db, i.rows.flatMap((r) => r.personId ?? []));
   const { list } = await assess(db, i, i.rows, rules(p));
+  await notLocked(db, list);
   clear(list, i.reason);
   const total = summary(list), days = list.map((x) => localParts(x.start).date).sort();
   await db.query("insert into roster_runs (id, organisation_id, source, fingerprint, first_day, last_day, shifts_made, minutes, published, override_reason, created_by) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)", [id, p.organisationId, i.source, fingerprint, days[0], days.at(-1), total.shifts, total.minutes, i.publish, i.reason, p.id]);
@@ -134,6 +144,7 @@ const create = action(details.extend({ personId: orNone(z.uuid()), date, start: 
   if (i.personId && i.headcount > 1) throw new HttpError(400, "Give each person their own shift, or leave the person empty to make several open shifts", { issues: [{ path: "headcount", message: "Leave the person empty to make several" }] });
   if (i.personId) await lockPeople(db, [i.personId]);
   const { list } = await assess(db, i, Array.from({ length: i.headcount }, (_, n) => ({ ...i, key: String(n) })), rules(p), new Date(0));
+  await notLocked(db, list);
   clear(list, i.reason);
   const saved = await store(db, p.organisationId, p.id, list, { publish: !i.draft, reason: i.reason, templateId: i.templateId });
   if (!i.draft) { await tellNew(db, p.organisationId, saved); await tellOpen(db, p.organisationId, i.siteId, saved.filter((s) => !s.personId).length); }
@@ -160,7 +171,7 @@ async function approvePerson({ p, db }: Ctx, s: Shift, personId: string, reason:
   return problems.map((c) => c.message);
 }
 /** Moves a shift to someone else, or to nobody. Ends the old assignment, opens the new one, and settles anything that hung on the old one. */
-async function handOver({ p, db }: Ctx, s: Shift, to: string | null, o: { how?: "removed" | "declined"; reason?: string; keepSwaps?: boolean } = {}) {
+async function handOver({ p, db }: Ctx, s: Shift, to: string | null, o: { how?: "removed" | "declined"; reason?: string; keepSwaps?: boolean; told?: Map<string, boolean> } = {}) {
   await db.query("update shift_assignments set status = $2, reason = $3, ended_at = now(), answered_at = case when $2 = 'declined' then now() else answered_at end where shift_id = $1 and status in ('assigned', 'accepted')", [s.id, o.how ?? "removed", o.reason ?? ""]);
   if (to) await db.query("insert into shift_assignments (organisation_id, shift_id, person_id, assigned_by) values ($1, $2, $3, $4)", [p.organisationId, s.id, to, p.id]);
   await db.query("update shifts set person_id = $2, assigned_at = case when $2::uuid is null then null else now() end, status = case when status = 'missed' then 'scheduled' else status end, last_change = '', version = version + 1, updated_by = $3, updated_at = now() where id = $1", [s.id, to, p.id]);
@@ -170,14 +181,17 @@ async function handOver({ p, db }: Ctx, s: Shift, to: string | null, o: { how?: 
     if (s.status !== "draft") await notify(db, p.organisationId, rest, { title: "An open shift you asked for has gone to someone else", href: "/field/shifts#open" });
   }
   if (s.status === "draft") return;
+  if (o.told) { for (const x of [s.person_id, to]) if (x && x !== p.id) o.told.set(x, soon(s.starts_at) || o.told.get(x) === true); return; }
   if (s.person_id && s.person_id !== p.id) await notify(db, p.organisationId, [s.person_id], { title: to ? "One of your shifts was given to someone else" : "You have been taken off a shift", href: "/field/shifts", now: soon(s.starts_at) });
   if (to) await notify(db, p.organisationId, [to], { title: "You have a new shift", href: "/field/shifts", now: soon(s.starts_at) });
 }
 const line = (s: { starts_at: Date; ends_at: Date }) => `${dayText(s.starts_at)}, ${timeText(s.starts_at)} to ${timeText(s.ends_at)}`;
 
 /** Edits, moves, shortens, extends, assigns or unassigns. Only what is sent changes, and the result goes through every check. */
-const change = action(z.object({ id: z.uuid(), version: z.coerce.number().int(), personId: orNone(z.uuid()).optional(), siteId: z.uuid().optional(), date: date.optional(), start: time.optional(), end: time.optional(), breakMinutes: breakMinutes.unwrap().optional(), role: roleText.unwrap().optional(), kind: z.enum(kinds).optional(),
-  qualifications: qualifications.unwrap().optional(), instructions: instructions.unwrap().optional(), overtime: z.boolean().optional(), reason: reasonText }), async (ctx, i) => {
+const changeInput = z.object({ id: z.uuid(), version: z.coerce.number().int(), personId: orNone(z.uuid()).optional(), siteId: z.uuid().optional(), date: date.optional(), start: time.optional(), end: time.optional(), breakMinutes: breakMinutes.unwrap().optional(), role: roleText.unwrap().optional(), kind: z.enum(kinds).optional(),
+  qualifications: qualifications.unwrap().optional(), instructions: instructions.unwrap().optional(), overtime: z.boolean().optional(), reason: reasonText });
+/** `told` collects who has to hear about it, so that one change to many shifts sends each person one message. */
+async function alter(ctx: Ctx, i: z.output<typeof changeInput>, told?: Map<string, boolean>) {
   const { p, db, audit } = ctx;
   need(p, "workforce.manage");
   const s = await lock(db, p, i.id, i.version);
@@ -188,6 +202,7 @@ const change = action(z.object({ id: z.uuid(), version: z.coerce.number().int(),
   const person = "personId" in i && i.personId !== undefined ? i.personId : s.person_id;
   const timed = +next.starts_at !== +s.starts_at || +next.ends_at !== +s.ends_at, sited = next.site_id !== s.site_id, handed = person !== s.person_id;
   if (next.break_minutes >= (+next.ends_at - +next.starts_at) / 60_000) throw new HttpError(400, "The break is as long as the shift", { issues: [{ path: "breakMinutes", message: "The break is as long as the shift" }] });
+  if (timed || sited || (handed && !person)) await notLocked(db, [{ siteId: s.site_id, start: s.starts_at }, { siteId: next.site_id, start: next.starts_at }]);
   if (timed && next.starts_at < new Date()) throw new HttpError(409, "That time has already passed");
   const keys = ["site_id", "break_minutes", "role", "kind", "instructions", "overtime"] as const, changed: Record<string, unknown> = {};
   for (const k of keys) if (next[k] !== s[k]) changed[k] = { from: s[k], to: next[k] };
@@ -197,14 +212,104 @@ const change = action(z.object({ id: z.uuid(), version: z.coerce.number().int(),
   if (!Object.keys(changed).length) return { id: s.id, version: s.version };
   const accepted = person && (timed || sited || handed || changed.qualifications || changed.break_minutes) ? await approvePerson(ctx, next, person, i.reason, [s.id]) : [];
   // Whoever keeps the shift has to confirm it again if the time or the place is different.
-  const told = !handed && s.person_id && s.status !== "draft" && (timed || sited), note = told ? [timed && `Was ${line(s)}`, sited && "The site has changed"].filter(Boolean).join(". ") : "";
+  const same = !handed && s.person_id && s.status !== "draft" && (timed || sited), note = same ? [timed && `Was ${line(s)}`, sited && "The site has changed"].filter(Boolean).join(". ") : "";
   await db.query("update shifts set site_id = $2, starts_at = $3, ends_at = $4, break_minutes = $5, role = $6, kind = $7, qualifications = $8, instructions = $9, overtime = $10, last_change = case when $11 <> '' then $11 else last_change end, version = version + $13, updated_by = $12, updated_at = now() where id = $1",
     [s.id, next.site_id, next.starts_at, next.ends_at, next.break_minutes, next.role, next.kind, next.qualifications, next.instructions, next.overtime, note, p.id, /* handing over counts as the change */ handed ? 0 : 1]);
-  if (handed) await handOver(ctx, { ...next, person_id: s.person_id }, person);
-  else if (told) { await db.query("update shift_assignments set status = 'assigned', answered_at = null where shift_id = $1 and status = 'accepted'", [s.id]); await notify(db, p.organisationId, [s.person_id!], { title: "One of your shifts has changed", href: "/field/shifts", now: soon(next.starts_at) || soon(s.starts_at) }); }
+  if (handed) await handOver(ctx, { ...next, person_id: s.person_id }, person, { told });
+  else if (same) { await db.query("update shift_assignments set status = 'assigned', answered_at = null where shift_id = $1 and status = 'accepted'", [s.id]); const near = soon(next.starts_at) || soon(s.starts_at); if (told) told.set(s.person_id!, near || told.get(s.person_id!) === true); else await notify(db, p.organisationId, [s.person_id!], { title: "One of your shifts has changed", href: "/field/shifts", now: near }); }
   await audit("shift.changed", { type: "shift", id: s.id }, { ...changed, ...(accepted.length && { warningsAccepted: accepted, reason: i.reason }) });
-  return { id: s.id };
+  return { id: s.id, version: (await db.query("select version from shifts where id = $1", [s.id])).rows[0].version as number };
+}
+const change = action(changeInput, (ctx, i) => alter(ctx, i));
+/** The same change to many shifts: all of them, or none. Sending it again after a dropped connection changes nothing twice. */
+const bulk = action(z.object({ id: z.uuid(), shifts: z.array(z.object({ id: z.uuid(), version: z.coerce.number().int() })).min(1, "Choose at least one shift").max(200, "Change up to 200 shifts at a time"), set: changeInput.pick({ personId: true, start: true, end: true, breakMinutes: true, role: true, instructions: true, overtime: true, kind: true }).partial().refine((x) => Object.values(x).some((v) => v !== undefined), "Choose what to change"), reason: reasonText }), async (ctx, i) => {
+  const { p, db, audit } = ctx;
+  need(p, "workforce.manage");
+  const fingerprint = createHash("sha256").update(JSON.stringify([i.shifts, i.set, i.reason])).digest("hex");
+  await db.query("select pg_advisory_xact_lock(hashtext($1))", [i.id]);
+  const made = (await db.query("select made_by, fingerprint, shifts from roster_changes where id = $1", [i.id])).rows[0];
+  if (made) { if (made.made_by !== p.id || made.fingerprint !== fingerprint) throw new HttpError(409, "That change has already been saved. Start again to make another."); return { changed: made.shifts, repeat: true }; }
+  if (new Set(i.shifts.map((x) => x.id)).size !== i.shifts.length) throw new HttpError(400, "The same shift was sent twice");
+  const told = new Map<string, boolean>(), rows = (await db.query("select id, starts_at from shifts where id = any($1::uuid[]) order by starts_at, id", [i.shifts.map((x) => x.id)])).rows as { id: string; starts_at: Date }[];
+  if (rows.length !== i.shifts.length) throw notFoundError("One of those shifts");
+  if (i.set.personId) await lockPeople(db, [i.set.personId]);
+  const waiting: Conflict[] = [];
+  for (const r of rows) {
+    // Every shift is tried before a reason is asked for, so the manager sees all the warnings at once.
+    await db.query("savepoint one");
+    try { await alter(ctx, { ...i.set, id: r.id, version: i.shifts.find((x) => x.id === r.id)!.version, reason: i.reason }, told); }
+    catch (e) {
+      if (!(e instanceof HttpError)) throw e;
+      if (e.extra.code !== "warnings") throw new HttpError(e.status, `${dayText(r.starts_at)}: ${e.message} Nothing was changed.`, e.extra);
+      await db.query("rollback to savepoint one"); waiting.push(...(e.extra.conflicts ?? []));
+    }
+  }
+  if (waiting.length) throw new HttpError(409, "Some of these shifts have a warning. Nothing has been changed yet. Give a reason to go ahead.", { code: "warnings", conflicts: [...new Map(waiting.map((c) => [c.rule + c.message, c])).values()].slice(0, 20), issues: [{ path: "reason", message: "Say why this is all right to go ahead" }] });
+  for (const near of [false, true]) await notify(db, p.organisationId, [...told].filter(([, n]) => n === near).map(([id]) => id), { title: rows.length > 1 ? "Some of your shifts have changed" : "One of your shifts has changed", href: "/field/shifts", now: near });
+  await db.query("insert into roster_changes (id, organisation_id, fingerprint, shifts, made_by) values ($1, $2, $3, $4, $5)", [i.id, p.organisationId, fingerprint, rows.length, p.id]);
+  await audit("roster.changed", { type: "roster_change", id: i.id }, { shifts: rows.length, set: Object.keys(i.set), ...(i.reason && { reason: i.reason }) });
+  return { changed: rows.length };
 });
+/** What the rules say about one shift before anyone saves it, and a few facts worth knowing. Saves nothing. */
+const look = action(z.object({ id: orNone(z.uuid()), siteId: z.uuid(), personId: z.uuid(), date, start: time, end: time, breakMinutes, qualifications }), async ({ p, db }, i) => {
+  manages(p, i.siteId);
+  const at = span(i.date, i.start, i.end), r = rules(p), facts = (await loadFacts(db, [i.personId], at.start, at.end, r)).get(i.personId), site = (await loadSites(db, [i.siteId])).get(i.siteId);
+  if (!facts || !site || !(p.role === "administrator" || facts.siteIds.some((s) => p.siteIds.includes(s)) || i.personId === p.id)) throw notFoundError("That person");
+  const shift = { ...at, breakMinutes: i.breakMinutes }, problems = judge({ siteId: i.siteId, ...shift, qualifications: i.qualifications, except: i.id ? [i.id] : [] }, facts, site, r);
+  const monday = fromLondon(mondayOf(i.date), "00:00"), next = fromLondon(addDays(mondayOf(i.date), 7), "00:00"), week = facts.others.filter((o) => o.id !== i.id && o.start >= monday && o.start < next).reduce((n, o) => n + paidMinutes(o), 0) + paidMinutes(shift);
+  const contract = (await db.query("select contract_hours from people where id = $1", [i.personId])).rows[0]?.contract_hours, notes = [`This would make ${hoursText(week)} in the week of ${dateText(mondayOf(i.date))}${contract ? `. Their contract is ${Number(contract)} hours` : ""}.`];
+  if (r.compliance) for (const x of facts.items) if (["licence", "right-to-work"].includes(x.kind) && x.status === "valid" && x.expires && x.expires >= i.date && x.expires <= addDays(i.date, 30)) notes.push(`${x.kind === "licence" ? x.title : "Right to work"} runs out on ${dateText(x.expires)}.`);
+  return { problems, notes };
+});
+/** Two people trade shifts in one step, so neither is ever checked against the shift they are giving up. */
+const exchange = action(z.object({ a: z.object({ id: z.uuid(), version: z.coerce.number().int() }), b: z.object({ id: z.uuid(), version: z.coerce.number().int() }), reason: reasonText }), async (ctx, i) => {
+  const { p, db, audit } = ctx;
+  need(p, "workforce.manage");
+  if (i.a.id === i.b.id) throw new HttpError(400, "Choose two different shifts");
+  // Always locked in the same order, so two managers swapping at once cannot block each other.
+  const pair = [i.a, i.b].sort((x, y) => x.id.localeCompare(y.id)), one = await lock(db, p, pair[0].id, pair[0].version), two = await lock(db, p, pair[1].id, pair[1].version), both = [one.id, two.id];
+  for (const s of [one, two]) { manages(p, s.site_id); stillOpen(s); if (s.starts_at <= new Date()) throw new HttpError(409, "One of those shifts has already started"); }
+  if (!one.person_id || !two.person_id || one.person_id === two.person_id) throw new HttpError(409, "Both shifts need someone on them, and not the same person");
+  await lockPeople(db, [one.person_id, two.person_id]);
+  const found = [...(await checkPeople(db, [two.person_id], candidate(one, both), rules(p))).get(two.person_id)!.map((c) => ({ c, s: one, person: two.person_id! })), ...(await checkPeople(db, [one.person_id], candidate(two, both), rules(p))).get(one.person_id)!.map((c) => ({ c, s: two, person: one.person_id! }))];
+  clear([{ problems: found.map((x) => x.c), start: one.starts_at } as Planned], i.reason);
+  if (found.length) await keepExceptions(db, p.organisationId, p.id, i.reason, found.map((x) => ({ shift: x.s.id, person: x.person, rule: x.c.rule, message: x.c.message })));
+  await handOver(ctx, one, two.person_id, { reason: "Swapped by a manager" }); await handOver(ctx, two, one.person_id, { reason: "Swapped by a manager" });
+  for (const s of [one, two]) await audit("shift.swapped", { type: "shift", id: s.id }, { from: s.person_id, to: s === one ? two.person_id : one.person_id, ...(found.length && { warningsAccepted: found.map((x) => x.c.message), reason: i.reason }) });
+});
+type Fit = { level: "good" | "warn" | "stop"; why: string };
+const fitOf = (list: readonly Conflict[]): Fit => ({ level: list.some((c) => c.blocking) ? "stop" : list.length ? "warn" : "good", why: [...list].sort((a, b) => Number(b.blocking) - Number(a.blocking)).map((c) => c.message).join(" ") });
+/** What someone could work this week, or who could work one shift. Colours the rota while something is being dragged. Saves nothing. */
+const fits = action(z.object({ personId: orNone(z.uuid()), shiftId: orNone(z.uuid()), from: date, to: date }).refine((x) => Boolean(x.personId) !== Boolean(x.shiftId), "Choose a person or a shift").refine((x) => x.to >= x.from && Date.parse(x.to) - Date.parse(x.from) <= 42 * 86_400_000, "Look at up to six weeks"), async ({ p, db }, i) => {
+  need(p, "workforce.manage");
+  const r = rules(p), reach = "active and ($1 or id = $2 or site_ids && $3::uuid[])", who = [p.role === "administrator", p.id, p.siteIds];
+  if (i.shiftId) {
+    const s = await lock(db, p, i.shiftId); manages(p, s.site_id);
+    const found = await checkPeople(db, (await db.query(`select id from people where ${reach}`, who)).rows.map((x) => x.id), candidate(s), r);
+    return { fits: Object.fromEntries([...found].map(([id, list]) => [id, fitOf(list)])) };
+  }
+  if (!(await db.query(`select 1 from people where ${reach} and id = $4`, [...who, i.personId])).rowCount) throw notFoundError("That person");
+  const list = (await db.query<Shift>("select * from shifts where site_id = any($1::uuid[]) and status in ('draft', 'scheduled') and starts_at >= $2 and starts_at < $3 and ends_at > now() limit 1000", [p.siteIds, fromLondon(i.from, "00:00"), fromLondon(addDays(i.to, 1), "00:00")])).rows;
+  if (!list.length) return { fits: {} };
+  const facts = (await loadFacts(db, [i.personId!], new Date(Math.min(...list.map((s) => +s.starts_at))), new Date(Math.max(...list.map((s) => +s.ends_at))), r)).get(i.personId!)!, sites = await loadSites(db, [...new Set(list.map((s) => s.site_id))]);
+  return { fits: Object.fromEntries(list.map((s) => [s.id, fitOf(judge(candidate(s), facts, sites.get(s.site_id)!, r))])) };
+});
+/** Settles a rota up to a day. A supervisor can lock further ahead. Only an administrator can open it again. */
+const lockRota = action(z.object({ siteId: orNone(z.uuid()), to: orNone(date) }), async ({ p, db, audit }, i) => {
+  need(p, "workforce.manage");
+  if (i.siteId) manages(p, i.siteId);
+  const ids = i.siteId ? [i.siteId] : p.siteIds, sites = (await db.query("select id, name, to_char(rota_locked_to, 'YYYY-MM-DD') as was from sites where id = any($1::uuid[]) order by id for update", [ids])).rows as { id: string; name: string; was: string | null }[];
+  if (sites.some((s) => s.was && (!i.to || i.to < s.was)) && !p.can("admin.manage")) throw refuse("Only an administrator can unlock a rota");
+  if (i.to) {
+    if (i.to > addDays(localParts(new Date()).date, 366)) throw new HttpError(400, "Lock up to a year ahead");
+    const left = (await db.query("select count(*)::int as n from shifts where site_id = any($1::uuid[]) and status = 'draft' and starts_at < $2 and starts_at > now()", [ids, fromLondon(addDays(i.to, 1), "00:00")])).rows[0].n as number;
+    if (left) throw new HttpError(409, `${plural(left, "draft")} in those dates ${left === 1 ? "has" : "have"} not been published. Publish or cancel ${left === 1 ? "it" : "them"} first.`);
+  }
+  await db.query("update sites set rota_locked_to = $2 where id = any($1::uuid[])", [ids, i.to]);
+  for (const s of sites) if (s.was !== i.to) await audit(i.to && (!s.was || i.to > s.was) ? "roster.locked" : "roster.unlocked", { type: "site", id: s.id }, { from: s.was, to: i.to });
+  return { sites: sites.length };
+});
+export const rotaLocks = (p: Principal) => inTenant(p, async ({ db }) => { need(p, "workforce.manage"); return (await db.query("select id, name, to_char(rota_locked_to, 'YYYY-MM-DD') as day from sites where id = any($1::uuid[]) and rota_locked_to is not null order by name", [p.siteIds])).rows as { id: string; name: string; day: string }[]; });
 /** Gives a shift to someone else, from the cover page or an open shift. */
 const cover = action(z.object({ id: z.uuid(), personId: z.uuid(), reason: reasonText }), async (ctx, i) => {
   const { p, db, audit } = ctx;
@@ -227,6 +332,7 @@ const split = action(z.object({ id: z.uuid(), version: z.coerce.number().int(), 
   if (s.starts_at < new Date()) throw new HttpError(409, "That shift should already have started, so it cannot be split");
   const day = localParts(s.starts_at).date, today = fromLondon(day, i.at), at = today > s.starts_at ? today : fromLondon(addDays(day, 1), i.at);
   if (+at - +s.starts_at < 900_000 || +s.ends_at - +at < 900_000) throw new HttpError(400, `Choose a time between ${timeText(s.starts_at)} and ${timeText(s.ends_at)}, at least 15 minutes from each end`, { issues: [{ path: "at", message: "Choose a time inside the shift" }] });
+  await notLocked(db, [{ siteId: s.site_id, start: s.starts_at }]);
   // The unpaid break stays with the longer part.
   const long = +at - +s.starts_at >= +s.ends_at - +at, second: Planned = { key: "2", siteId: s.site_id, personId: i.personId, start: at, end: s.ends_at, breakMinutes: long ? 0 : s.break_minutes, kind: s.kind, role: s.role, qualifications: s.qualifications, instructions: s.instructions, overtime: s.overtime, problems: [] };
   await db.query("update shifts set ends_at = $2, break_minutes = $3, last_change = $4, version = version + 1, updated_by = $5, updated_at = now() where id = $1", [s.id, at, long ? s.break_minutes : 0, s.person_id && s.status !== "draft" ? `Was ${line(s)}` : "", p.id]);
@@ -242,6 +348,7 @@ const cancel = action(z.object({ ids: z.array(z.uuid()).min(1).max(500), reason:
   const rows = (await db.query<Shift>("select * from shifts where id = any($1::uuid[]) and site_id = any($2::uuid[]) order by id for update", [i.ids, p.siteIds])).rows;
   if (rows.length !== new Set(i.ids).size) throw notFoundError("One of those shifts");
   if (rows.some((s) => !["draft", "scheduled"].includes(s.status))) throw new HttpError(409, "Only shifts that have not started can be cancelled");
+  await notLocked(db, rows.map((s) => ({ siteId: s.site_id, start: s.starts_at })));
   await db.query("update shifts set status = 'cancelled', cancel_reason = $2, version = version + 1, updated_by = $3, updated_at = now() where id = any($1::uuid[])", [i.ids, i.reason, p.id]);
   await db.query("update shift_assignments set status = 'removed', reason = 'Shift cancelled', ended_at = now() where shift_id = any($1::uuid[]) and status in ('assigned', 'accepted')", [i.ids]);
   await db.query("update shift_swap_requests set status = 'withdrawn', decision_note = 'The shift was cancelled', decided_at = now() where (shift_id = any($1::uuid[]) or return_shift_id = any($1::uuid[])) and status in ('offered', 'agreed')", [i.ids]);
@@ -311,6 +418,7 @@ const stops = (list: Conflict[] | undefined) => (list ?? []).filter((c) => c.blo
 const interest = action(z.object({ id: z.uuid(), want: z.boolean(), note: z.string().trim().max(300).default("") }), async ({ p, db, audit }, i) => {
   const s = await openShift(db, p, i.id);
   if (i.want) {
+    if (!p.seesOpen) throw refuse("Your company gives out open shifts itself. Speak to your supervisor.");
     const why = stops((await checkPeople(db, [p.id], candidate(s), rules(p))).get(p.id));
     if (why) throw new HttpError(409, `You cannot work this shift. ${why}`);
   }
@@ -323,9 +431,10 @@ const swapFor = async (db: PoolClient, id: string) => { const w = (await db.quer
 const offer = action(z.object({ shiftId: z.uuid(), toPerson: orNone(z.uuid()), reason: reasonText }), async ({ p, db, audit }, i) => {
   const s = await lock(db, p, i.shiftId);
   if (s.person_id !== p.id) throw refuse("You can only offer your own shifts");
+  if (!p.maySwap) throw refuse("Speak to your supervisor about changing this shift.");
   if (s.status !== "scheduled" || s.starts_at <= new Date()) throw new HttpError(409, "That shift can no longer be swapped");
   if (i.toPerson === p.id) throw new HttpError(400, "Choose a colleague");
-  const around = (await db.query("select id from people where active and role = 'officer' and id <> $1 and $2 = any(site_ids)", [p.id, s.site_id])).rows.map((r) => r.id as string);
+  const around = (await db.query("select id from people where active and may_swap and role = 'officer' and id <> $1 and $2 = any(site_ids)", [p.id, s.site_id])).rows.map((r) => r.id as string);
   if (i.toPerson && !around.includes(i.toPerson)) throw new HttpError(400, "They do not cover that site");
   const { rows } = await db.query("insert into shift_swap_requests (organisation_id, shift_id, from_person, to_person, reason) values ($1, $2, $3, $4, $5) on conflict do nothing returning id", [p.organisationId, s.id, p.id, i.toPerson, i.reason]);
   if (!rows[0]) throw new HttpError(409, "You have already offered this shift");
@@ -337,6 +446,7 @@ const offer = action(z.object({ shiftId: z.uuid(), toPerson: orNone(z.uuid()), r
 const take = action(z.object({ id: z.uuid(), returnShiftId: orNone(z.uuid()) }), async ({ p, db, audit }, i) => {
   const w = await swapFor(db, i.id), s = await lock(db, p, w.shift_id);
   if (w.from_person === p.id) throw refuse("This is your own offer");
+  if (!p.maySwap) throw refuse("Speak to your supervisor about taking this shift.");
   if (w.status !== "offered" || (w.to_person && w.to_person !== p.id)) throw new HttpError(409, "That offer has gone");
   if (s.status !== "scheduled" || s.starts_at <= new Date()) throw new HttpError(409, "That shift has already started");
   let back: Shift | null = null;
@@ -443,6 +553,8 @@ async function extend(db: PoolClient, org: string, id: string, r: OrgRules, toda
   await db.query("update standing_rosters set made_to = $2 where id = $1", [id, to]);
   if (!rows.length) return 0;
   await lockPeople(db, team.map((x) => x.person_id));
+  const locked = (await db.query("select to_char(rota_locked_to, 'YYYY-MM-DD') as day from sites where id = $1", [s.site_id])).rows[0]?.day as string | null;
+  if (locked) { const open = rows.filter((x) => x.date > locked); rows.length = 0; rows.push(...open); if (!rows.length) return 0; }
   const { list } = await assess(db, { siteId: s.site_id, role: s.role, qualifications: s.qualifications, instructions: s.instructions, overtime: false }, rows, r);
   // Someone who already has this very shift needs nothing more. Anyone else with a problem leaves an open draft behind.
   const keep = list.filter((x) => !x.problems.some((c) => ["duplicate", "past"].includes(c.rule))), why = new Map<Planned, string>();
@@ -489,7 +601,7 @@ const source = action(z.object({ siteId: z.uuid("Choose a site"), from: date, to
 });
 
 export const rosterActions = {
-  "roster.preview": preview, "roster.create": createRun, "roster.publish": publish, "roster.copy": source, "shift.create": create, "shift.change": change, "shift.cover": cover, "shift.split": split, "shift.cancel": cancel,
+  "roster.preview": preview, "roster.create": createRun, "roster.publish": publish, "roster.copy": source, "shift.create": create, "shift.check": look, "shift.bulk": bulk, "shift.exchange": exchange, "roster.fits": fits, "roster.lock": lockRota, "shift.change": change, "shift.cover": cover, "shift.split": split, "shift.cancel": cancel,
   "shift.answer": answer, "shift.interest": interest, "swap.offer": offer, "swap.take": take, "swap.withdraw": withdraw, "swap.decide": decide,
   "pattern.save": savePattern, "pattern.active": onOff("roster_patterns", "pattern", "pattern"), "template.save": saveTemplate, "template.active": onOff("shift_templates", "template", "template"),
   "coverage.save": saveNeed, "coverage.stop": stopNeed, "standing.save": saveStanding, "standing.stop": stopStanding,
@@ -593,8 +705,8 @@ export const forMe = (p: Principal) => inTenant(p, async ({ db }) => {
   const now = new Date(), far = new Date(now.getTime() + 60 * 86_400_000), r = rules(p);
   const rows = (await db.query("select h.*, s.name as site_name, n.status as asked from shifts h join sites s on s.id = h.site_id left join open_shift_interest n on n.shift_id = h.id and n.person_id = $1 where h.person_id is null and h.status = 'scheduled' and h.starts_at > $2 and h.starts_at < $3 and h.site_id = any($4::uuid[]) order by h.starts_at limit 100", [p.id, now, far, p.siteIds])).rows as (Shift & { site_name: string; asked: string | null })[];
   const open: OpenForMe[] = [];
-  if (rows.length) { const f = (await loadFacts(db, [p.id], now, far, r)).get(p.id)!, sites = await loadSites(db, p.siteIds); for (const s of rows) { const found = judge(candidate(s), f, sites.get(s.site_id)!, r); if (!found.some((c) => c.blocking)) open.push({ ...s, warnings: found.map((c) => c.message) }); } }
-  const list = (await db.query<SwapRow>(`${swaps} where (w.from_person = $1 or w.to_person = $1 or (w.status = 'offered' and w.to_person is null and h.site_id = any($2::uuid[]))) and h.starts_at > now() and (w.status in ('offered', 'agreed') or w.decided_at > now() - interval '7 days') order by h.starts_at limit 50`, [p.id, p.siteIds])).rows;
-  const mine = (await db.query("select id, display_name as name from people where active and role = 'officer' and id <> $1 and site_ids && $2::uuid[] order by display_name", [p.id, p.siteIds])).rows as { id: string; name: string }[];
+  if (rows.length && p.seesOpen) { const f = (await loadFacts(db, [p.id], now, far, r)).get(p.id)!, sites = await loadSites(db, p.siteIds); for (const s of rows) { const found = judge(candidate(s), f, sites.get(s.site_id)!, r); if (!found.some((c) => c.blocking)) open.push({ ...s, warnings: found.map((c) => c.message) }); } }
+  const list = (await db.query<SwapRow>(`${swaps} where (w.from_person = $1 or w.to_person = $1 or (w.status = 'offered' and w.to_person is null and $3 and h.site_id = any($2::uuid[]))) and h.starts_at > now() and (w.status in ('offered', 'agreed') or w.decided_at > now() - interval '7 days') order by h.starts_at limit 50`, [p.id, p.siteIds, p.maySwap])).rows;
+  const mine = (await db.query("select id, display_name as name from people where active and may_swap and role = 'officer' and id <> $1 and site_ids && $2::uuid[] order by display_name", [p.id, p.siteIds])).rows as { id: string; name: string }[];
   return { open, swaps: list, colleagues: mine };
 });

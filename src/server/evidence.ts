@@ -101,12 +101,14 @@ export function fileResponse(bucket: "evidence" | "documents", key: string, file
 }
 
 // ---------------------------------------------------------------- Documents
-export type DocumentRow = { id: string; title: string; category: string; status: "draft" | "pending" | "published" | "retired"; needs_signature: boolean; review_on: string | null; current_version: number; before_booking: boolean; site_name: string | null; updated_at: Date; submitted_by: string | null; created_by: string; signed: boolean };
-const docSelect = `select d.id, d.title, d.category, d.status, d.needs_signature, to_char(d.review_on, 'YYYY-MM-DD') as review_on, d.current_version, d.before_booking, (select name from sites where id = d.site_id) as site_name, d.updated_at, d.submitted_by, d.created_by,
+export type DocumentRow = { id: string; title: string; category: string; status: "draft" | "pending" | "published" | "retired"; needs_signature: boolean; review_on: string | null; current_version: number; before_booking: boolean; site_id: string | null; site_name: string | null; updated_at: Date; submitted_by: string | null; created_by: string; signed: boolean };
+const docSelect = `select d.id, d.title, d.category, d.status, d.needs_signature, to_char(d.review_on, 'YYYY-MM-DD') as review_on, d.current_version, d.before_booking, d.site_id, (select name from sites where id = d.site_id) as site_name, d.updated_at, d.submitted_by, d.created_by,
   exists (select 1 from document_signatures g where g.document_id = d.id and g.version = d.current_version and g.person_id = $1) as signed from documents d`;
-export const listDocuments = (p: Principal) => inTenant(p, async ({ db }) => (p.has("documents") ? (await db.query<DocumentRow>(`${docSelect} where d.status = 'published' or $2 order by d.updated_at desc limit 500`, [p.id, p.can("documents.manage")])).rows : []));
+/** A document for one site is only for the people who cover it. Administrators cover every site, including closed ones. */
+const atMySites = (n: number) => `(d.site_id is null or $${n} or d.site_id = any($${n + 1}::uuid[]))`;
+export const listDocuments = (p: Principal) => inTenant(p, async ({ db }) => (p.has("documents") ? (await db.query<DocumentRow>(`${docSelect} where (d.status = 'published' or $2) and ${atMySites(3)} order by d.updated_at desc limit 500`, [p.id, p.can("documents.manage"), p.role === "administrator", p.siteIds])).rows : []));
 async function loadDocument(db: PoolClient, p: Principal, id: string): Promise<DocumentRow> {
-  const d = p.has("documents") && (await db.query<DocumentRow>(`${docSelect} where d.id = $3 and (d.status = 'published' or $2)`, [p.id, p.can("documents.manage"), id])).rows[0];
+  const d = p.has("documents") && (await db.query<DocumentRow>(`${docSelect} where d.id = $3 and (d.status = 'published' or $2) and ${atMySites(4)}`, [p.id, p.can("documents.manage"), id, p.role === "administrator", p.siteIds])).rows[0];
   if (!d) throw notFoundError("That document");
   return d;
 }

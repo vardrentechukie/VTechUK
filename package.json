@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test --experimental-strip-types tests/*.test.mjs",
     "test:db": "node --experimental-transform-types --no-warnings --test tests/db/*.test.mjs",
-    "test:e2e": "node tests/e2e/run.mjs && node tests/e2e/roster.mjs && node tests/e2e/market.mjs && node tests/e2e/auth.mjs",
+    "test:e2e": "node tests/e2e/run.mjs && node tests/e2e/roster.mjs && node tests/e2e/people.mjs && node tests/e2e/market.mjs && node tests/e2e/auth.mjs",
     "db:migrate": "node scripts/migrate.mjs",
     "db:seed:dev": "node scripts/seed-dev.mjs"
   },
