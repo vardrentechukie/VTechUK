@@ -38,6 +38,17 @@ People checks and compliance checks apply only if the organisation has those mod
 
 While the averaging period is filling up, the weekly average includes what is already planned ahead. Otherwise the first block of an ordinary 4 on, 4 off rota looks like overwork. Shifts on approved leave days are not counted.
 
+## Dragging on a desktop
+
+Compared with Timegate's own guide (Plan, Sites): one site and week at a time, fixed duty slots, open posts in red, duties dragged between slots, and every change validated. Vardren keeps those ideas and adds a tray.
+
+- **By site:** each site has a line for every set of hours it runs. Dropping a shift on another line gives it those hours. The site's own row shows what is open or short.
+- **The tray:** people when the rota is by site, sites when it is by person, and saved shifts (templates) in both.
+- **Colours while dragging:** `roster.fits` marks what a person can work, or who can work a shift. The colour is only a guide: the move is checked again when it is saved.
+- **Dropping one shift on another** offers a swap. `shift.exchange` moves both people in one step, so neither is checked against the shift they are giving up.
+- **Ctrl or Alt** copies. Anything new is a draft. A published shift asks before it moves, because people are told at once. Only drafts can be undone.
+- **Without a mouse:** press something in the tray, then a place on the rota. Escape puts it back. The tray is shown from 1181 pixels wide.
+
 ## Saving safely
 
 - The preview saves nothing. Saving checks everything again on the server.
