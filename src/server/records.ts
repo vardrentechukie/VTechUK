@@ -5,8 +5,9 @@ import { movesFor, recordStatuses, type RecordStatus } from "@/domain/lifecycle"
 import { nextDueAt } from "@/domain/lone-worker";
 import { acceptedTime, amendRecordInput, createRecordInput, recordTypes, typeDef, type RecordType } from "@/domain/record-input";
 import { statementDeclaration } from "@/domain/grading";
-import { incidentTime, type IncidentDetails, type IncidentKind } from "@/domain/incident";
+import { incidentTime, unanswered, whole, type IncidentDetails, type IncidentKind } from "@/domain/incident";
 import { timeText, whenText } from "@/domain/time";
+import { incidentArrived, incidentTypes } from "./incidents";
 import { action, inTenant, newReference, writeAudit, type Ctx } from "./action";
 import { HttpError, notFoundError, refuse } from "./errors";
 import { notify, peopleCovering } from "./notify";
@@ -115,6 +116,12 @@ async function makeRecord({ p, db, audit }: Ctx, input: z.output<typeof createRe
   }
   const now = new Date();
   const details = input.type === "incident" ? input.details : undefined;
+  if (details?.typeId) {
+    // The name and kind come from the company's own list. A type taken off the list while a phone had no signal is still accepted as it was sent.
+    const t = (await incidentTypes(db)).find((x) => x.id === details.typeId), missed = unanswered(t, details.answers);
+    if (missed) throw new HttpError(400, `This question needs an answer: ${missed}`, { issues: [{ path: "details.answers", message: missed }] });
+    if (t) { details.kind = t.kind; details.typeName = t.name; } else if (!(await db.query("select 1 from incident_types where id = $1", [details.typeId])).rowCount) { details.typeId = null; details.typeName = ""; }
+  } else if (details) details.typeName = "";
   const occurred = details ? incidentTime(input.occurredAt, now) : acceptedTime(input.occurredAt, now);
   if (!occurred) throw new HttpError(400, "Check when it happened. It cannot be in the future, or more than a month ago.", { issues: [{ path: "occurredAt", message: "Check when it happened" }] });
   let body = input.body;
@@ -134,6 +141,11 @@ async function makeRecord({ p, db, audit }: Ctx, input: z.output<typeof createRe
     [input.id, p.organisationId, input.siteId, input.type, reference, input.title, body, status, def.sensitivity ?? "standard", priority, p.id, occurred, interval, interval ? nextDueAt(occurred, interval) : null, JSON.stringify(data)]);
   await saveVersion(db, p.organisationId, p.id, input.id, "Created");
   await audit("record.created", { type: "record", id: input.id }, { reference, type: input.type, occurredAt: occurred, sentLate: now.getTime() - occurred.getTime() > 60_000 });
+  if (input.aboutId && input.aboutId !== input.id) {
+    const about = await loadRecord(db, p, input.aboutId).catch(() => null);
+    if (about) await db.query("insert into record_links (organisation_id, a, b, created_by) values ($1, least($2::uuid, $3::uuid), greatest($2::uuid, $3::uuid), $4) on conflict do nothing", [p.organisationId, input.id, about.id, p.id]);
+  }
+  if (details && status === "pending") await incidentArrived(db, p.organisationId, input.id);
   const href = `/office/records/${input.id}`;
   if (input.type === "assistance_request") await notify(db, p.organisationId, await peopleCovering(db, input.siteId, ["controller", "supervisor", "administrator"]), { title: input.discreet ? "An officer needs discreet assistance: do not ring them" : "An officer needs assistance", href: "/control", urgent: true });
   else if (input.priority === "critical") await notify(db, p.organisationId, (await peopleCovering(db, input.siteId, ["controller", "supervisor"])).filter((id) => id !== p.id), { title: `Critical ${def.label.toLowerCase()} reported`, href, urgent: true });
@@ -162,6 +174,7 @@ const move = action(z.object({ id: z.uuid(), to: z.enum(recordStatuses), note: z
   const r = await loadRecord(db, p, id, true);
   const allowed = movesOn(p, r).some((m) => m.to === to);
   if (!allowed) throw new HttpError(409, r.author_id === p.id && r.status === "pending" ? "Someone else has to review your own record" : "That record cannot move to that state from here");
+  if (to === "locked" && r.type === "incident" && (await db.query("select 1 from incident_cases where record_id = $1 and stage <> 'closed'", [id])).rowCount) throw new HttpError(409, "Its follow-up is still open. Close that first.");
   if (to === "rejected" && note.length < 5) throw new HttpError(400, "Say what needs changing", { issues: [{ path: "note", message: "Say what needs changing" }] });
   await db.query("update records set status = $2, version = version + 1, updated_at = now(), resolved_at = case when $2 = 'resolved' then now() else resolved_at end where id = $1", [id, to]);
   if (to === "resolved") {
@@ -170,6 +183,7 @@ const move = action(z.object({ id: z.uuid(), to: z.enum(recordStatuses), note: z
   }
   await saveVersion(db, p.organisationId, p.id, id, note || `${r.status} to ${to}`);
   await audit("record.moved", { type: "record", id }, { from: r.status, to, note });
+  if (r.type === "incident" && r.status === "draft" && to === "pending") await incidentArrived(db, p.organisationId, id);
   if (r.author_id !== p.id && (to === "approved" || to === "rejected")) await notify(db, p.organisationId, [r.author_id], { title: to === "approved" ? `${r.reference} was approved` : `${r.reference} was sent back to you`, body: note, href: `/records/${id}` });
 });
 
@@ -180,7 +194,7 @@ const amend = action(amendRecordInput, async ({ p, db, audit }, input) => {
   if (!mayEdit(p, r)) throw refuse("You cannot amend this record");
   if (r.body.includes(statementDeclaration)) throw new HttpError(409, "This statement is signed, so it cannot be changed. Write a further statement and link the two.");
   const details = r.data.details ? input.details : undefined;
-  if (r.title === input.title && r.body === input.body && (!details || same(details, r.data.details))) throw new HttpError(400, "Nothing has changed");
+  if (r.title === input.title && r.body === input.body && (!details || same(details, whole(r.data.details!)))) throw new HttpError(400, "Nothing has changed");
   await db.query("update records set title = $2, body = $3, data = case when $4::jsonb is null then data else jsonb_set(data, '{details}', $4::jsonb) end, version = version + 1, updated_at = now() where id = $1", [input.id, input.title, input.body, details ? JSON.stringify(details) : null]);
   await saveVersion(db, p.organisationId, p.id, input.id, input.reason);
   await audit("record.amended", { type: "record", id: input.id }, { fromVersion: r.version, reason: input.reason });

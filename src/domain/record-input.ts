@@ -40,6 +40,8 @@ export const createRecordInput = z
     grading: z.object({ source: z.enum(["1", "2", "3"]), information: z.enum(["A", "B", "C", "D", "E"]), handling: z.enum(["P", "C"]) }).optional(),
     /** Incidents only: the kind, the people, vehicles and items, and what was done. */
     details: incidentDetails.optional(),
+    /** Something written about another record, such as a statement about an incident. The two are linked. */
+    aboutId: z.uuid().optional(),
     /** A formal witness statement: the writer's typed name under the legal declaration. */
     declaration: z.object({ agree: z.boolean(), name: z.string().trim().max(120) }).optional(),
   })

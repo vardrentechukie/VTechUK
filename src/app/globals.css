@@ -278,3 +278,10 @@ dialog.drawer { width: min(680px, 100vw); max-width: none; height: 100dvh; max-h
 .holding { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 10px 16px; background: var(--vardren-yellow); color: #000; } .holding .btn { margin-left: auto; }
 .toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 14px; max-width: min(620px, calc(100vw - 32px)); padding: 12px 18px; border-radius: 14px; background: var(--ink); color: #fff; box-shadow: 0 16px 40px -12px rgb(0 0 0 / 0.5); } @media (max-width: 820px) { .toast { bottom: calc(92px + env(safe-area-inset-bottom)); } }
 .slot.fit-good small, .slot.fit-warn small, .slot.fit-stop small { display: none; } .rota .slot.gap { border-color: var(--critical); }
+
+/* Incidents: question rows in settings, and the day and hour table in trends. */
+.askrow { display: grid; grid-template-columns: minmax(0, 1fr) 190px auto auto; gap: 10px; align-items: end; padding: 12px; border: 1px solid var(--border); border-radius: 10px; } .askrow > .wide { grid-column: 1 / -1; } .askrow .check { min-height: 44px; align-items: center; margin: 0; }
+.heat { border-collapse: separate; border-spacing: 3px; min-width: 520px; width: 100%; table-layout: fixed; } .heat th { padding: 4px; font-weight: 500; font-size: 13px; color: var(--text-secondary); text-align: center; border: 0; background: none; } .heat tbody th { text-align: left; } .heat td { vertical-align: middle; height: 34px; padding: 0; text-align: center; border: 0; border-radius: 5px; background: var(--soft-grey); font-weight: 600; font-variant-numeric: tabular-nums; } .heat tbody tr:hover td { background-clip: border-box; }
+@media (max-width: 760px) { .askrow { grid-template-columns: 1fr auto; } .askrow .field { grid-column: 1 / -1; } }
+/* Panels that clip their corners would otherwise shrink to a line when the page is longer than the screen. */
+.field-page { grid-auto-rows: max-content; }

@@ -54,7 +54,7 @@ export function Signal({ person, pages }: { person: string; pages: string[] }) {
 type Site = { id: string; name: string };
 type Outcome = ReturnType<typeof say> | null;
 /** Writes a record on the phone, with photos and files, then sends it if it can. The draft survives closing the app. */
-export function EntryForm({ person, type, sites, hint, critical, files: takesFiles, here }: { here: string; person: string; type: string; sites: Site[]; hint: string; critical: boolean; files: boolean }) {
+export function EntryForm({ person, type, sites, hint, critical, files: takesFiles, here, about }: { /** The record this is about, so that the two are linked. */ about?: string; here: string; person: string; type: string; sites: Site[]; hint: string; critical: boolean; files: boolean }) {
   const store = `vardren.draft.${person}.${type}`;
   const blank = { siteId: here || (sites.length === 1 ? sites[0].id : ""), title: "", body: "", priority: "normal", source: "", information: "", handling: "", sign: false, signed: "" };
   const [v, setV] = useState(blank);
@@ -67,7 +67,7 @@ export function EntryForm({ person, type, sites, hint, critical, files: takesFil
   async function send(e: React.FormEvent) {
     e.preventDefault(); setBusy(true);
     const id = crypto.randomUUID();
-    await queueAction(person, v.title, "record.create", { id, type, title: v.title, body: v.body, priority: v.priority, ...(type === "intelligence" && { grading: { source: v.source, information: v.information, handling: v.handling } }), ...(type === "statement" && v.sign && { declaration: { agree: true, name: v.signed } }), siteId: v.siteId && v.siteId !== "none" ? v.siteId : null, occurredAt: new Date().toISOString() });
+    await queueAction(person, v.title, "record.create", { id, type, ...(about && { aboutId: about }), title: v.title, body: v.body, priority: v.priority, ...(type === "intelligence" && { grading: { source: v.source, information: v.information, handling: v.handling } }), ...(type === "statement" && v.sign && { declaration: { agree: true, name: v.signed } }), siteId: v.siteId && v.siteId !== "none" ? v.siteId : null, occurredAt: new Date().toISOString() });
     for (const f of files) await queueFile(person, id, f, mimeOf(f));
     localStorage.removeItem(store);
     const result = say(await flush(person), id);
@@ -76,7 +76,7 @@ export function EntryForm({ person, type, sites, hint, critical, files: takesFil
   }
   if (end) return <div className={`next ${end.state === "refused" ? "alarm" : ""}`} role="status"><h2>{end.state === "sent" ? "Sent" : end.state === "kept" ? "Saved on this phone" : "Not accepted"}</h2><p>{end.state === "sent" ? <>Your reference is <span className="mono strong">{end.reference}</span>.</> : end.why}{end.state === "refused" && " What you wrote is kept. Tap the status at the top of the screen."}</p><a className="btn" href="/field">Done</a><button className="btn quiet" onClick={() => setEnd(null)}>Write another</button></div>;
   return <form className="form" onSubmit={send}>
-    <p className="muted">{hint}</p>
+    <p className="muted">{hint}</p>{about && <p className="note">This will be linked to the incident you reported.</p>}
     {sites.length !== 1 && <div className="field"><label htmlFor="site">Site</label><select id="site" className="input" required value={v.siteId} onChange={(e) => set({ siteId: e.target.value })}><option value="" disabled>Choose</option>{sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}<option value="none">Not at a site</option></select></div>}
     <div className="field"><label htmlFor="title">In a few words</label><input id="title" className="input" required minLength={3} maxLength={160} value={v.title} onChange={(e) => set({ title: e.target.value })} autoComplete="off" /></div>
     <div className="field"><label htmlFor="body">Details</label><textarea id="body" className="input" maxLength={20000} value={v.body} onChange={(e) => set({ body: e.target.value })} /></div>

@@ -1,6 +1,6 @@
 import { BadgeAlert, BookOpen, Car, ClipboardCheck, Eye, FileText, HeartPulse, LifeBuoy, Link2, NotebookPen, Paperclip, Repeat, ScrollText, UserCheck, UserRound } from "lucide-react";
 import type { ReactNode } from "react";
-import { incidentKinds, kindIds, looks, money, personRoles, worth } from "@/domain/incident";
+import { incidentKinds, kindIds, kindName, looks, money, personRoles, worth } from "@/domain/incident";
 import { recordTypeDefs, recordTypes, typeDef, type RecordType } from "@/domain/record-input";
 import { spanText, whenText } from "@/domain/time";
 import type { Principal } from "@/server/principal";
@@ -17,7 +17,7 @@ export function RecordFeed({ rows, beside, now }: { rows: RecordRow[]; beside: B
   return <ul className="feedlist">{rows.map((r) => { const Icon = typeIcons[r.type] ?? FileText, d = r.sensitivity === "standard" ? r.data.details : undefined, seen = d?.people.filter((p) => p.role === "suspect") ?? [], cars = d?.vehicles ?? [], loss = d ? worth(d.items, "taken") : null, files = beside.files.get(r.id) ?? 0, linked = beside.linked.get(r.id) ?? [], address = `/office/records/${r.id}`;
     return <li key={r.id}><article className="card" aria-labelledby={`t${r.id}`}>
       <header><span className={`glyph ${r.priority === "critical" ? "crit" : ""}`}><Icon aria-hidden /></span>
-        <div className="what"><h2 id={`t${r.id}`}><a href={address}>{r.title}</a></h2><p className="small muted">{d && d.kind !== "other" && !r.title.startsWith(incidentKinds[d.kind]) ? incidentKinds[d.kind] : typeDef(r.type).label} <a className="ref" href={address}>{r.reference}</a></p></div>
+        <div className="what"><h2 id={`t${r.id}`}><a href={address}>{r.title}</a></h2><p className="small muted">{d && (d.kind !== "other" || d.typeName) && !r.title.startsWith(kindName(d)) ? kindName(d) : typeDef(r.type).label} <a className="ref" href={address}>{r.reference}</a></p></div>
         <p className="when small"><time dateTime={r.occurred_at.toISOString()}>{whenText(r.occurred_at)}</time><span className="muted">Updated {spanText(now.getTime() - r.updated_at.getTime())} ago</span></p></header>
       {r.sensitivity !== "standard" ? <p className="small muted">Restricted. Open it to read what it says.</p> : r.body && <p className="says">{r.body}</p>}
       <div className="labels"><Priority r={r} /><State is={r.status} /><span className="label">{r.site_name ?? "No site"}</span><span className="label">{r.author_name}</span>{loss !== null && <span className="label">{money(loss)} taken</span>}{files > 0 && <span className="label"><Paperclip aria-hidden />{files} file{files === 1 ? "" : "s"}</span>}{r.assignee_name && <span className="label">{r.assignee_name} is dealing with it</span>}</div>
