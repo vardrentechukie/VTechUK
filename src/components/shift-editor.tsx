@@ -1,9 +1,11 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { guessKind, shiftKinds, type ShiftKind } from "@/domain/roster";
 import { act, type Reply } from "@/lib/client";
+import type { Conflict } from "@/domain/shift-eligibility";
 import type { RotaChoices } from "@/server/roster";
+import { Conflicts } from "./conflicts";
 import { Problem } from "./form";
 
 /** One shift as the screens use it: London date and times, already worked out on the server. */
@@ -32,6 +34,10 @@ export function TimeFields({ value, set, label = "" }: { value: Pick<Draft, "sta
 export function ShiftEditor({ start, choices, first = null, done, close }: { start: Draft; choices: EditorChoices; /** What the server said when this change was tried by dragging. */ first?: Extract<Reply, { ok: false }> | null; done?: () => void; close?: () => void }) {
   const router = useRouter(), id = useId(), [v, setV] = useState(start), [headcount, setHeadcount] = useState(1), [draft, setDraft] = useState(false), [reason, setReason] = useState(""), [busy, setBusy] = useState(false), [bad, setBad] = useState(first);
   const set = (x: Partial<Draft>) => { setV((y) => ({ ...y, ...x })); if (bad) setBad(null); }, warned = bad?.code === "warnings", people = choices.people.filter((x) => covers(x, v.siteId) || x.id === v.personId);
+  // Checked as it is filled in, so a problem is seen before anyone presses save. The server checks again when it is saved.
+  const [seen, setSeen] = useState<{ key: string; problems: Conflict[]; notes: string[] } | null>(null), ready = Boolean(v.personId && v.siteId && v.date && v.start && v.end), key = JSON.stringify([v.id, v.siteId, v.personId, v.date, v.start, v.end, v.breakMinutes, v.qualifications]);
+  useEffect(() => { if (!ready) return; let live = true; const t = setTimeout(async () => { const [id, siteId, personId, date, start, end, breakMinutes, qualifications] = JSON.parse(key); const r = await act<{ problems: Conflict[]; notes: string[] }>("shift.check", { id: id ?? null, siteId, personId, date, start, end, breakMinutes, qualifications }); if (live && r.ok) setSeen({ key, ...r.data }); }, 350); return () => { live = false; clearTimeout(t); }; }, [ready, key]);
+  const known = ready && seen?.key === key ? seen : null, problems = bad?.conflicts ?? known?.problems ?? [], blocked = problems.some((c) => c.blocking), who = choices.people.find((x) => x.id === v.personId)?.name;
   async function save(e: FormEvent) {
     e.preventDefault(); setBusy(true);
     const reply = v.id ? await act("shift.change", { ...v, reason }) : await act("shift.create", { ...v, headcount: v.personId ? 1 : headcount, draft, reason });
@@ -49,8 +55,9 @@ export function ShiftEditor({ start, choices, first = null, done, close }: { sta
     <DetailFields value={v} set={set} choices={choices} />
     {!v.id && !v.personId && <div className="field"><label htmlFor={`${id}c`}>How many officers</label><input id={`${id}c`} type="number" min={1} max={50} className="input" value={headcount} onChange={(e) => setHeadcount(Number(e.target.value))} /></div>}
     {!v.id && <label className="check wide"><input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} /><span>Keep it as a draft, so nobody is told yet</span></label>}
-    {(warned || reason) && <div className="wide note warnbox stack" role="alert"><p><strong>Check this first.</strong> {bad?.error}</p><div className="field"><label htmlFor={`${id}w`}>Why is it all right to go ahead?</label><input id={`${id}w`} className="input" value={reason} onChange={(e) => setReason(e.target.value)} autoFocus /><span className="hint">Kept in the audit trail with your name.</span></div></div>}
-    {bad && !warned && <div className="wide note bad" role="alert"><strong>{bad.code === "blocked" ? "This cannot be saved. " : ""}</strong><Problem reply={bad} /></div>}
-    <div className="wide row"><button className="btn" disabled={busy}>{busy ? "Checking…" : warned ? "Go ahead and save" : v.id ? "Save changes" : draft ? "Save draft" : "Save and publish"}</button>{close && <button type="button" className="btn quiet" onClick={close}>Close</button>}</div>
+    {ready && <div className="wide checkbox" role="status" aria-live="polite">{!known && !bad ? <p className="small muted">Checking whether {who ?? "they"} can work it…</p> : problems.length ? <><h3>{blocked ? `${who ?? "They"} cannot work this shift` : "Check this first"}</h3><Conflicts list={problems} notes={known?.notes} /></> : <><p className="state good">Clear to work</p><Conflicts list={[]} notes={known?.notes} /></>}</div>}
+    {!blocked && (warned || reason || problems.length > 0) && <div className="field wide"><label htmlFor={`${id}w`}>Why is it all right to go ahead?</label><input id={`${id}w`} className="input" value={reason} aria-invalid={warned && reason.trim().length < 5 ? true : undefined} onChange={(e) => setReason(e.target.value)} /><span className="hint">Kept with the shift, on their profile and in the audit trail, with your name.</span></div>}
+    {bad && !(ready && bad.conflicts?.length) && <div className="wide note bad" role="alert"><Problem reply={bad} /></div>}
+    <div className="wide row"><button className="btn" disabled={busy}>{busy ? "Checking…" : warned || (!blocked && problems.length > 0 && reason) ? "Go ahead and save" : v.id ? "Save changes" : draft ? "Save draft" : "Save and publish"}</button>{close && <button type="button" className="btn quiet" onClick={close}>Close</button>}</div>
   </form>;
 }

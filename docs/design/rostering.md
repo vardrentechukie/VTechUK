@@ -54,7 +54,7 @@ While the averaging period is filling up, the weekly average includes what is al
 - The weekly average allows for approved leave but not for sickness.
 - Leave booked later than the shift being checked is not taken off the weekly average until the period is full.
 - A standing rota leaves a shift open if there is any problem, including a warning. A manager fills it.
-- Phones show the rota but cannot change it without signal. Booking on without signal still works.
+- Phones show the rota a day at a time, and cannot change it without signal. Booking on without signal still works.
 - The repository has no lint setup.
 
 ## Tests

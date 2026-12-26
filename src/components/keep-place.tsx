@@ -12,6 +12,8 @@ export function KeepPlace({ of }: { of: string }) {
     if (!box) return;
     const back = (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.type === "back_forward";
     try { if (back && !location.hash) box.scrollTop = Number(sessionStorage.getItem(key) ?? 0); } catch { /* starts at the top */ }
+    // A link to a closed section opens it.
+    if (location.hash) { const at = document.getElementById(location.hash.slice(1)); if (at instanceof HTMLDetailsElement) { at.open = true; at.scrollIntoView({ block: "start" }); } }
     const strip = document.querySelector<HTMLElement>(".pills"), tab = strip?.querySelector<HTMLElement>("[aria-current]");
     if (strip && tab) strip.scrollLeft = tab.offsetLeft - (strip.clientWidth - tab.clientWidth) / 2;
     const keep = () => { try { sessionStorage.setItem(key, String(box.scrollTop)); } catch { /* nothing to keep it in */ } };

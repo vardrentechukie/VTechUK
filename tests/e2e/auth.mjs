@@ -98,4 +98,8 @@ await step("a first administrator's temporary password: 24 hours, replaced once,
     no(await set(first, id), 409, /of their own/); no(await set(first, harbour), 409); assert.doesNotMatch((await ops.get(`/platform/org/${id}`)).data, /First administrator/);
   } finally { await into(harbour); }
 });
+await step("one officer can be asked for an authenticator app, and a sign-in from before that stops working", async () => {
+  const who = "siobhan@harbour.example"; await ask(who); ok(await send("/password", { token: await link(who), password: good })); const x = as((await enter(who, good)).cookie); assert.equal((await x.get("/field/shifts")).status, 200);
+  await db.query("update people set mfa_required = true where email = $1", [who]); assert.equal((await x.get("/field/shifts")).status, 307); const r = ok(await enter(who, good)); assert.equal(r.step, "enrol"); await db.query("update people set mfa_required = false where email = $1", [who]);
+});
 await db.end(); finish();

@@ -3,7 +3,7 @@
 import { sha256 as hasher } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
-export type Reply<T = Record<string, unknown>> = { ok: true; data: T } | { ok: false; status: number; error: string; code?: string; issues?: { path: string; message: string }[] };
+export type Reply<T = Record<string, unknown>> = { ok: true; data: T } | { ok: false; status: number; error: string; code?: string; issues?: { path: string; message: string }[]; conflicts?: { rule: string; message: string; blocking: boolean }[] };
 /** Sends one change. status 0 means the request never got an answer, so it is safe to try again later. */
 export async function post<T = Record<string, unknown>>(url: string, body: unknown, method = "POST"): Promise<Reply<T>> {
   let response: Response;
@@ -14,7 +14,7 @@ export async function post<T = Record<string, unknown>>(url: string, body: unkno
   }
   const data = await response.json().catch(() => null);
   if (response.ok && data) return { ok: true, data: data as T };
-  return { ok: false, status: response.status, error: data?.error ?? "Something went wrong. Try again.", code: data?.code, issues: data?.issues };
+  return { ok: false, status: response.status, error: data?.error ?? "Something went wrong. Try again.", code: data?.code, issues: data?.issues, conflicts: data?.conflicts };
 }
 export const act = <T = Record<string, unknown>>(name: string, input: unknown) => post<T>(`/api/act/${name}`, input);
 

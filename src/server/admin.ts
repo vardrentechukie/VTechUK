@@ -4,6 +4,7 @@ import { createHash, randomInt } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { cleared, modules, personalGrants, roles, type Role } from "@/domain/access";
+import type { Stage } from "@/domain/people";
 import { regions } from "@/domain/bank-holidays";
 import { action, inTenant, limit, writeAudit } from "./action";
 import { platformPool, withTenant } from "./db";
@@ -13,10 +14,10 @@ import { notify, peopleCovering } from "./notify";
 import { platformPasswordActions, removeAdminApp, setTemporary } from "./passwords";
 import { need, needRecentSignIn, type PlatformAdmin, type Principal } from "./principal";
 
-export type PersonRow = { id: string; employee_no: string; display_name: string; email: string; job_title: string; role: Role; capabilities: string[]; site_ids: string[]; opted_out_on: string | null; team: string; starts_on: string | null; ends_on: string | null; active: boolean; joined: boolean; /** Has an authenticator app. */ app: boolean };
+export type PersonRow = { id: string; employee_no: string; display_name: string; email: string; job_title: string; role: Role; capabilities: string[]; site_ids: string[]; opted_out_on: string | null; team: string; starts_on: string | null; ends_on: string | null; active: boolean; stage: Stage; primary_site: string | null; version: number; joined: boolean; /** Has an authenticator app. */ app: boolean };
 export const listPeople = (p: Principal) => inTenant(p, async ({ db }) => {
   if (p.role === "officer") throw refuse();
-  return (await db.query<PersonRow>("select id, employee_no, display_name, email, job_title, role, capabilities, site_ids, to_char(opted_out_on, 'YYYY-MM-DD') as opted_out_on, team, to_char(starts_on, 'YYYY-MM-DD') as starts_on, to_char(ends_on, 'YYYY-MM-DD') as ends_on, active, exists (select 1 from logins l where l.person_id = people.id and l.last_sign_in_at is not null) as joined, exists (select 1 from logins l where l.person_id = people.id and l.totp_on_at is not null) as app from people where $1 or id = $2 or site_ids && $3::uuid[] order by active desc, display_name", [p.role === "administrator", p.id, p.siteIds])).rows;
+  return (await db.query<PersonRow>("select id, employee_no, display_name, email, job_title, role, capabilities, site_ids, to_char(opted_out_on, 'YYYY-MM-DD') as opted_out_on, team, to_char(starts_on, 'YYYY-MM-DD') as starts_on, to_char(ends_on, 'YYYY-MM-DD') as ends_on, active, stage, primary_site, version, exists (select 1 from logins l where l.person_id = people.id and l.last_sign_in_at is not null) as joined, exists (select 1 from logins l where l.person_id = people.id and l.totp_on_at is not null) as app from people where $1 or id = $2 or site_ids && $3::uuid[] order by active desc, display_name", [p.role === "administrator", p.id, p.siteIds])).rows;
 });
 export const allSites = (p: Principal) => inTenant(p, async ({ db }) => (await db.query("select id, name, address, active, licence_type, induction_required, latitude, longitude, radius_metres from sites order by active desc, name")).rows as { id: string; name: string; address: string; active: boolean; licence_type: string; induction_required: boolean; latitude: number | null; longitude: number | null; radius_metres: number }[]);
 
@@ -29,7 +30,7 @@ export async function queueInvite(db: PoolClient, org: string, to: string, perso
     facts: [["Organisation", name], ["Organisation code", slug], ["Your email", to], ["Sign-in page", `${process.env.PUBLIC_URL ?? ""}/login`]], action: "Choose your password", link, warning: "Please keep your organisation code safe. You need it to sign in. If you were not expecting this invitation, you can ignore this email." } satisfies Letter & { to: string })]);
 }
 /** Medical and intelligence clearance is asked for by one administrator and agreed by another. Returns what can be given straight away. */
-async function askClearance(db: PoolClient, p: Principal, personId: string, name: string, wanted: string[], has: string[]): Promise<string[]> {
+export async function askClearance(db: PoolClient, p: Principal, personId: string, name: string, wanted: string[], has: string[]): Promise<string[]> {
   for (const c of wanted.filter((x) => cleared.includes(x) && !has.includes(x))) {
     const added = await db.query("insert into clearance_requests (organisation_id, person_id, capability, requested_by) values ($1, $2, $3, $4) on conflict do nothing", [p.organisationId, personId, c, p.id]);
     if (added.rowCount) await notify(db, p.organisationId, (await peopleCovering(db, null, ["administrator"])).filter((x) => x !== p.id && x !== personId), { title: "Clearance needs a second administrator", body: name, href: "/office/people" });
@@ -54,7 +55,7 @@ export async function seatsLeft(db: PoolClient, p: Principal, what: "seat" | "si
   const r = (await db.query(what === "seat" ? "select seat_limit as cap, (select count(*)::int from people where active) as n from organisations where id = $1" : "select site_limit as cap, (select count(*)::int from sites where active) as n from organisations where id = $1", [p.organisationId])).rows[0];
   return r.cap === null ? null : Math.max(0, r.cap - r.n);
 }
-async function underLimit(db: PoolClient, p: Principal, what: "seat" | "site") {
+export async function underLimit(db: PoolClient, p: Principal, what: "seat" | "site") {
   const r = (await db.query(what === "seat" ? "select seat_limit as cap, (select count(*)::int from people where active) as n from organisations where id = $1" : "select site_limit as cap, (select count(*)::int from sites where active) as n from organisations where id = $1", [p.organisationId])).rows[0];
   if (r.cap !== null && r.n >= r.cap) throw new HttpError(409, `Your plan covers ${r.cap} active ${what === "seat" ? (r.cap === 1 ? "person" : "people") : r.cap === 1 ? "site" : "sites"}, and all are in use. Contact Vardren to add more.`);
 }
@@ -72,7 +73,14 @@ const invite = action(z.object({ email, ...personInput }), async ({ p, db, audit
   await audit("person.invited", { type: "person", id: rows[0].id }, { role: i.role });
   return { id: rows[0].id };
 });
-const update = action(z.object({ id: z.uuid(), ...personInput, active: z.boolean() }), async ({ p, db, audit }, i) => {
+/** Their phone, sessions and links stop at once, and whoever runs their sites is told which shifts need cover. */
+export async function endAccess(db: PoolClient, p: Principal, id: string, name: string, why = "someone has left") {
+  await db.query("delete from push_subscriptions where person_id = $1", [id]);
+  for (const s of (await db.query("select distinct site_id from shifts where person_id = $1 and status in ('draft', 'scheduled') and starts_at > now()", [id])).rows) await notify(db, p.organisationId, (await peopleCovering(db, s.site_id, ["supervisor"])).filter((x) => x !== p.id), { title: `Shifts need cover: ${why}`, body: name, href: `/office/people/${id}` });
+  // Every request checks that they still work here. Ending sessions and links as well means nothing comes back to life if they return.
+  for (const t of ["sessions", "sign_in_steps"]) await db.query(`delete from ${t} where person_id = $1`, [id]);
+}
+export const update = action(z.object({ id: z.uuid(), ...personInput, active: z.boolean() }), async ({ p, db, audit }, i) => {
   need(p, "admin.manage");
   needRecentSignIn(p);
   inOrder(i);
@@ -82,10 +90,7 @@ const update = action(z.object({ id: z.uuid(), ...personInput, active: z.boolean
   if (i.active && !before.active) await underLimit(db, p, "seat");
   const caps = await askClearance(db, p, i.id, i.displayName, i.capabilities, before.capabilities);
   await db.query("update people set display_name = $2, job_title = $3, role = $4, capabilities = $5, site_ids = $6, active = $7, opted_out_on = $8, employee_no = $9, team = $10, starts_on = $11, ends_on = $12 where id = $1", [i.id, i.displayName, i.jobTitle, i.role, caps, i.siteIds, i.active, i.optedOutOn ?? null, i.employeeNo, i.team, i.startsOn ?? null, i.endsOn ?? null]);
-  if (!i.active) await db.query("delete from push_subscriptions where person_id = $1", [i.id]);
-  if (before.active && !i.active) for (const s of (await db.query("select distinct site_id from shifts where person_id = $1 and status in ('draft', 'scheduled') and starts_at > now()", [i.id])).rows) await notify(db, p.organisationId, (await peopleCovering(db, s.site_id, ["supervisor"])).filter((x) => x !== p.id), { title: "Shifts need cover: someone has left", body: i.displayName, href: `/office/people/${i.id}` });
-  // Every request checks that they still work here. Ending sessions and links as well means nothing comes back to life if they return.
-  if (before.active && !i.active) for (const t of ["sessions", "sign_in_steps"]) await db.query(`delete from ${t} where person_id = $1`, [i.id]);
+  if (before.active && !i.active) await endAccess(db, p, i.id, i.displayName);
   await audit("person.changed", { type: "person", id: i.id }, { before: { role: before.role, capabilities: before.capabilities, sites: before.site_ids, active: before.active }, after: { role: i.role, capabilities: caps, sites: i.siteIds, active: i.active } });
 });
 const inviteAgain = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id }) => {
