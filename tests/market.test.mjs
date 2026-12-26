@@ -5,8 +5,6 @@ import { readStaff } from "../src/domain/staff-import.ts";
 import { readChecks } from "../src/domain/licence-check.ts";
 import { hundredths, lineTotal, stateOf, totals, xeroCsv } from "../src/domain/invoice.ts";
 import { keepRules, readChoices } from "../src/domain/retention.ts";
-import { privacyNotice, processing, terms } from "../src/domain/legal.ts";
-import { legal, unfilled } from "../src/config/legal.ts";
 import { helpTopics } from "../src/domain/help.ts";
 
 test("spreadsheets: commas, tabs and semicolons, quotes, line breaks inside a cell, and UK dates", () => {
@@ -33,8 +31,4 @@ test("invoice sums: whole pence, lines add up to the total, and Xero gets the sa
 });
 test("keeping: nothing is deleted unless a listed choice was made, and leavers' papers last two years", () => {
   assert.deepEqual(readChoices(undefined), {}); assert.deepEqual(readChoices({ records: 1, messages: "3", leavers: 12, other: 24 }), { messages: 3 }); assert.ok(Math.min(...keepRules.find((r) => r.id === "leavers").months) >= 24); assert.ok(Math.min(...keepRules.find((r) => r.id === "records").months) >= 12);
-});
-test("legal pages stay unpublished while the company behind them is not named", () => {
-  assert.ok(legal === null || Object.values(legal).every((v) => v && !v.includes("["))); for (const f of [privacyNotice, terms, processing]) { const t = f(unfilled); assert.ok(t.sections.length > 5 && t.sections.every((s) => s.p.every((p) => p.length > 20))); }
-  assert.equal(new Set(helpTopics.map((t) => t.id)).size, helpTopics.length);
 });

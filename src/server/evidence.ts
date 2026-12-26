@@ -1,4 +1,5 @@
 import "server-only";
+import { logError } from "./log";
 import type { Letter } from "@/domain/letter";
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import { Readable } from "node:stream";
@@ -251,18 +252,19 @@ async function shareFor<T>(token: string, ip: string, work: (db: PoolClient, s: 
   });
 }
 const maskEmail = (e: string) => e.replace(/^(.).*(@.*)$/, "$1\u2026$2");
-export const shareCookie = "vardren_share";
-/** Emails a six-digit code to the person it was meant for. A forwarded link is no use without their mailbox. */
+export const shareCookie = process.env.NODE_ENV === "production" ? "__Host-vardren_share" : "vardren_share";
+/** Emails an eight-digit code to the person it was meant for. A forwarded link is no use without their mailbox. */
 export async function sendShareCode(token: string, ip: string): Promise<{ sent: boolean }> {
   const org = await shareFor(token, ip, async (db, s, org) => {
     const recent = (await db.query("select count(*)::int as n from share_codes where share_id = $1 and created_at > now() - interval '15 minutes'", [s.id])).rows[0].n;
     if (recent >= 3) throw new HttpError(429, "Too many codes have been sent. Wait 15 minutes and try again.");
-    const code = String(randomInt(1_000_000)).padStart(6, "0");
+    if ((await db.query("select count(*)::int as n from share_codes where share_id = $1 and created_at > now() - interval '1 day'", [s.id])).rows[0].n >= 20) throw new HttpError(429, "Too many codes have been sent today. Try again tomorrow, or ask the sender for a new link.");
+    const code = String(randomInt(100_000_000)).padStart(8, "0");
     await db.query("insert into share_codes (organisation_id, share_id, code_hash, expires_at) values ($1, $2, $3, now() + interval '10 minutes')", [org, s.id, hashToken(s.id + code)]);
     await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [org, JSON.stringify({ to: s.recipient_email, subject: `Your code is ${code}`, kind: "Secure sharing", guest: true, heading: "Your code", text: `Enter this code to open what ${s.legal_name} has shared with you. It works for 10 minutes.`, code, link: "", warning: "Do not share this code with anyone. If you did not ask for it, ignore this email.", once: true } satisfies Letter & { to: string; once: true })]);
     return org;
   });
-  if (org) await sendOutbox(org).catch((error) => console.error("share code will be sent by the next job", error));
+  if (org) await sendOutbox(org).catch((error) => logError("share code will be sent by the next job", error));
   return { sent: true };
 }
 export async function enterShareCode(token: string, ip: string, code: string): Promise<string> {
@@ -291,7 +293,8 @@ export async function openShare(token: string, ip: string, session: string | und
     const out = { ...base, confirmed: true as const, report: s.snapshot, file: null as null | { bucket: "evidence" | "documents"; key: string; name: string; mime: string }, mark: `${s.recipient_email}  ${whenText(new Date())}` };
     if (s.kind === "site_report" || !download) return out;
     if (s.kind === "evidence") {
-      const e = (await db.query("select * from evidence where id = $1", [s.target_id])).rows[0];
+      const e = (await db.query("select * from evidence where id = $1 and status = 'verified'", [s.target_id])).rows[0];
+      if (!e) throw new HttpError(409, "This file cannot be opened at the moment. Ask whoever sent it to you.");
       await custody(db, org, e.id, null, "Downloaded through a shared link", `By ${s.recipient_email}${s.watermark ? ", marked copy" : ", original"}`);
       return { ...out, file: { bucket: "evidence" as const, key: e.object_key, name: e.filename, mime: e.mime } };
     }

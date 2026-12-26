@@ -3,6 +3,8 @@ import type { PoolClient } from "pg";
 import { appPool, withTenant } from "./db";
 import { remindIncidentActions, sweepIncidentRules } from "./incidents";
 import { remindLicences } from "./licences";
+import { logError } from "./log";
+import { remindRequests } from "./privacy";
 import { sendOutbox } from "./outbox";
 import { sweepIntegrity } from "./packs";
 import { prepareReports } from "./reports";
@@ -26,7 +28,7 @@ export const jobs: Record<string, (org: string) => Promise<Record<string, number
   daily: async (org) => ({ ...(await withTenant(org, async (db) => {
     // Messages that never went out can be tried again for a week. After that their contents are cleared.
     await db.query("update outbox set payload = '{}'::jsonb where status = 'failed' and created_at < now() - interval '7 days'");
-    return { ...(await sweepExpiries(db, org)), reports: await prepareReports(db, org), rota: await extendStanding(db, org), licencesDue: await remindLicences(db, org), incidentActions: await remindIncidentActions(db, org) };
+    return { ...(await sweepExpiries(db, org)), reports: await prepareReports(db, org), rota: await extendStanding(db, org), licencesDue: await remindLicences(db, org), incidentActions: await remindIncidentActions(db, org), privacy: await remindRequests(db, org), tidied: (await db.query("select tidy_company() as n")).rows[0].n };
   })), /* On its own, so that a problem deleting can never undo the morning's work. */ deleted: await withTenant(org, (db) => applyRetention(db, org)) }),
 };
 
@@ -40,9 +42,10 @@ export async function runJob(name: string): Promise<{ ok: boolean; totals: Recor
     for (let org = queue.shift(); org; org = queue.shift()) {
       try {
         for (const [key, n] of Object.entries(await jobs[name](org.id))) totals[key] = (totals[key] ?? 0) + n;
-      } catch (error) { failures += 1; console.error(`job ${name} failed for one organisation`, org.id, error); }
+      } catch (error) { failures += 1; logError(`job ${name} failed for organisation ${org.id}`, error); }
     }
   }));
+  if (name === "daily") totals.service = (await appPool().query("select tidy_service() as n")).rows[0].n;
   await appPool().query("insert into job_runs (job, ok, detail) values ($1, $2, $3)", [name, failures === 0, JSON.stringify({ organisations: orgs.length, failures, ...totals })]);
   return { ok: failures === 0, totals, failures };
 }

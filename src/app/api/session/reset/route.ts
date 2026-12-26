@@ -1,3 +1,4 @@
+import { logError } from "@/server/log";
 import { z } from "zod";
 import { limit, parse } from "@/server/action";
 import { forgotten } from "@/server/identity";
@@ -10,5 +11,5 @@ export const POST = route(async (req) => {
   await limit(`reset:${(org ?? "platform").toLowerCase()}:${email}`, 4, 3600, limitPool());
   const done = await forgotten(org, email);
   // Sent now if possible. If not, the every-minute job does it. Not waited for, because the wait would give the account away.
-  if (done.org) void sendOutbox(done.org).catch((error) => console.error("password links will be sent by the next job", error));
+  if (done.org) void sendOutbox(done.org).catch((error) => logError("password links will be sent by the next job", error));
 }, true);

@@ -85,7 +85,7 @@ let link, share;
 const shareCall = (token, what, body = {}) => fetch(`${base}/api/share/${token}/${what}`, { method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify(body) });
 const codeFor = async (email) => (await one("select payload->>'subject' as s from outbox where payload->>'to' = $1 and payload->>'subject' like 'Your code is %' order by id desc limit 1", [email])).s.slice(-6);
 async function openAs(token, email) {
-  assert.equal((await shareCall(token, "code")).status, 200); const code = await codeFor(email), wrong = String((Number(code) + 1) % 1_000_000).padStart(6, "0");
+  assert.equal((await shareCall(token, "code")).status, 200); const code = await codeFor(email), wrong = String((Number(code) + 1) % 100_000_000).padStart(8, "0");
   assert.equal((await shareCall(token, "open", { code: wrong })).status, 403); const r = await shareCall(token, "open", { code }); assert.equal(r.status, 200, await r.clone().text()); assert.equal((await shareCall(token, "open", { code })).status, 403, "a code works once");
   return r.headers.get("set-cookie").split(";")[0];
 }

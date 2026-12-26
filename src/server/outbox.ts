@@ -1,6 +1,7 @@
 import "server-only";
 import { sendNotification } from "web-push";
 import type { Letter } from "@/domain/letter";
+import { isPushService } from "@/domain/push";
 import { withTenant } from "./db";
 import { sendLetter } from "./mail";
 
@@ -12,6 +13,7 @@ async function deliver(channel: string, payload: Record<string, string>, organis
   }
   if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY || !process.env.VAPID_SUBJECT) throw new Error("push is not configured");
   try {
+    if (!isPushService(JSON.parse(payload.subscription).endpoint)) return "gone";
     await sendNotification(JSON.parse(payload.subscription), JSON.stringify({ title: payload.title, href: payload.href }), { timeout: 15_000, urgency: "high", TTL: 3600, vapidDetails: { subject: process.env.VAPID_SUBJECT, publicKey: process.env.VAPID_PUBLIC_KEY, privateKey: process.env.VAPID_PRIVATE_KEY } });
     return "sent";
   } catch (error) {

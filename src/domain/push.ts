@@ -1,0 +1,3 @@
+/** Where phones and browsers collect alerts from: Google, Mozilla, Apple and Microsoft. Vardren sends to nowhere else, so nobody can point it at an address of their own. */
+const services = [/^fcm\.googleapis\.com$/, /^([a-z0-9-]+\.)*push\.services\.mozilla\.com$/, /^([a-z0-9-]+\.)*push\.apple\.com$/, /^([a-z0-9-]+\.)*notify\.windows\.com$/];
+export const isPushService = (address: string): boolean => { if (!URL.canParse(address)) return false; const u = new URL(address); return u.protocol === "https:" && u.port === "" && !u.username && !u.password && services.some((s) => s.test(u.hostname)); };

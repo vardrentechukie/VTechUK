@@ -1,4 +1,5 @@
 import "server-only";
+import { logError } from "./log";
 import { Client } from "pg";
 
 /**
@@ -27,7 +28,7 @@ async function connect(): Promise<void> {
     hub.client = client;
     hub.listeners.forEach((set) => set.forEach((tell) => tell("all")));
   } catch (error) {
-    console.error("live updates could not connect", (error as Error).message);
+    logError("live updates could not connect", error);
     client.removeAllListeners("end");
     if (hub.listeners.size) setTimeout(connect, 5000);
   } finally {
