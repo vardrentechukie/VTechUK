@@ -1,4 +1,5 @@
 import "server-only";
+import { logError } from "./log";
 import type { PoolClient } from "pg";
 import { homeFor, type Role } from "@/domain/access";
 import { passwordProblem } from "@/domain/password";
@@ -48,7 +49,7 @@ const loginPage = (realm: Realm) => (realm === "platform" ? `${process.env.PLATF
 async function tell(db: PoolClient, a: Account, subject: string, text: string, more: Partial<Letter> = {}) {
   const letter: Letter = { subject, text, kind: "Account security", name: a.realm === "platform" ? undefined : a.name, link: loginPage(a.realm), action: "Go to sign in", facts: [["Account", a.email], ["When", whenText(new Date())]], ...more };
   if (a.realm !== "platform") return void (await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [a.realm, JSON.stringify({ to: a.email, ...letter, once: true })]));
-  await sendLetter(a.email, letter).catch((error) => console.error("a platform email was not sent:", (error as Error).message));
+  await sendLetter(a.email, letter).catch((error) => logError("a platform email was not sent", error));
 }
 const notYou: Partial<Letter> = { warning: "If this was not you, choose a new password straight away with “Forgotten it?” on the sign-in page, and tell your administrator." };
 
@@ -224,7 +225,7 @@ export async function forgotten(org: string | null, email: string): Promise<{ or
     await record(db, a, "password.link_asked");
     await tell(db, a, "Choose a new Vardren password", "We were asked for a link to choose a new password for your account.\n\nThe link works once, for one hour. If you use an authenticator app, you will still need its code to sign in.", { heading: "Choose a new password", action: "Choose a new password", link: await passwordLink(db, a, 60), warning: "If you did not ask for this, you can ignore this email. Your password stays the same unless the link is used." });
     return a.realm;
-  }).catch((error) => { console.error("a password link was not made:", (error as Error).message); return null; }), new Promise((r) => setTimeout(r, 900))]);
+  }).catch((error) => { logError("a password link was not made", error); return null; }), new Promise((r) => setTimeout(r, 900))]);
   return { org: sent && sent !== "platform" ? sent : null };
 }
 export async function chooseByLink(token: string, password: string): Promise<{ platform: boolean }> {

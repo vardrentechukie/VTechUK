@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState, type FormEvent } from "react";
+import { safeNext } from "@/lib/safe-next";
 import { post, type Reply } from "@/lib/client";
 import { RecoveryCodes, SetUp } from "@/components/authenticator";
 import { GoogleButton } from "./google-button";
@@ -18,7 +19,7 @@ export function SignIn({ googleClientId, dev, platform, changed, next }: { googl
   useEffect(() => { const t = setTimeout(() => { const typed = (document.getElementById("org") as HTMLInputElement | null)?.value, last = localStorage.getItem("vardren.org") ?? ""; if (typed) setOrg(typed); else if (last) { setOrg(last); setKnown(true); } }, 0); return () => clearTimeout(t); }, []);
   const where = platform ? null : org.trim().toLowerCase();
 
-  const leave = (home: string) => { location.href = next && next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") ? next : home; };
+  const leave = (home: string) => { location.href = safeNext(next, home, location.origin); };
   function take(r: Reply<Answer>) {
     if (!r.ok) { if (r.code === "start-again") setStep({ is: "details" }); setSaid({ text: r.error }); return; }
     if ("step" in r.data) { setSpare(false); setStep(r.data.step === "code" ? { is: "code", token: r.data.token } : { is: "enrol", ...r.data }); return; }

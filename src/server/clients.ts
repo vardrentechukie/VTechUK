@@ -1,4 +1,5 @@
 import "server-only";
+import { logError } from "./log";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import { cookies } from "next/headers";
@@ -69,12 +70,14 @@ export async function sendClientCode(slug: string, email: string, ip: string): P
   const [sent] = await Promise.all([org && withTenant(org, async (db) => {
     const u = await userBy(db, email);
     if (!u || (await db.query("select count(*)::int as n from client_codes where client_user_id = $1 and created_at > now() - interval '15 minutes'", [u.id])).rows[0].n >= 3) return false;
-    const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+    // Enough for anyone who mislays a code, and too few for a stranger to flood a mailbox or keep guessing.
+    if ((await db.query("select count(*)::int as n from client_codes where client_user_id = $1 and created_at > now() - interval '1 day'", [u.id])).rows[0].n >= 20) return false;
+    const code = String(randomInt(0, 100_000_000)).padStart(8, "0");
     await db.query("insert into client_codes (organisation_id, client_user_id, code_hash, expires_at) values ($1, $2, $3, now() + interval '10 minutes')", [org, u.id, hash(u.id + code)]);
     await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [org, JSON.stringify({ to: email.trim().toLowerCase(), subject: `Your sign-in code is ${code}`, kind: "Client account", guest: true, heading: "Your sign-in code", text: "Enter this code to sign in. It works once, for 10 minutes.", code, link: "", warning: "Do not share this code with anyone. If you did not ask for it, ignore this email.", once: true } satisfies Letter & { to: string; once: true })]);
     return true;
-  }).catch((error) => { console.error("a client code was not made:", (error as Error).message); return false; }), new Promise((r) => setTimeout(r, 700))]);
-  if (sent && org) void sendOutbox(org).catch((error) => console.error("a client code will be sent by the next job", (error as Error).message));
+  }).catch((error) => { logError("a client code was not made", error); return false; }), new Promise((r) => setTimeout(r, 700))]);
+  if (sent && org) void sendOutbox(org).catch((error) => logError("a client code will be sent by the next job", error));
 }
 export async function openClient(slug: string, email: string, code: string, ip: string): Promise<void> {
   await limit(`client-open:${ip}`, 30, 900);

@@ -8,6 +8,7 @@ import type { Stage } from "@/domain/people";
 import { regions } from "@/domain/bank-holidays";
 import { action, inTenant, limit, writeAudit } from "./action";
 import { platformPool, withTenant } from "./db";
+import { vardrenActions } from "./vardren";
 import { HttpError, notFoundError, refuse } from "./errors";
 import { clearSecondFactor, invitation, prepareTemporary, setTemporaryPassword, temporaryHours } from "./identity";
 import { notify, peopleCovering } from "./notify";
@@ -138,6 +139,7 @@ const settings = action(z.object({ controlPhone: z.string().trim().regex(/^[+0-9
   await db.query("update organisations set settings = settings || $2 where id = $1", [p.organisationId, JSON.stringify(i)]);
   await audit("organisation.settings_changed", { type: "organisation", id: p.organisationId }, i);
 });
+const notice = action(z.object({ privacyNotice: z.string().trim().max(400).refine((v) => !v || (URL.canParse(v) && new URL(v).protocol === "https:"), "Enter the full address, starting with https://").default("") }), async ({ p, db, audit }, i) => { need(p, "admin.manage"); await db.query("update organisations set settings = settings || $2 where id = $1", [p.organisationId, JSON.stringify(i)]); await audit("organisation.settings_changed", { type: "organisation", id: p.organisationId }, i); });
 /** Email and alerts that could not be delivered after eight tries. Codes are never sent again, because they run out in minutes. */
 export const failedMessages = (p: Principal) => inTenant(p, async ({ db }) => { need(p, "admin.manage"); return (await db.query("select channel, count(*)::int as n, max(last_error) as why from outbox where status = 'failed' and payload <> '{}'::jsonb group by channel order by channel")).rows as { channel: string; n: number; why: string | null }[]; });
 const retryMessages = action(z.object({}), async ({ p, db, audit }) => {
@@ -150,7 +152,7 @@ export const outstanding = (p: Principal, id: string) => inTenant(p, async ({ db
   items: (await db.query("select id, kind, title from items where person_id = $1 and ((kind = 'equipment' and status = 'issued') or (kind = 'key' and status = 'out') or (kind = 'task' and status = 'open')) order by kind, title", [id])).rows as { id: string; kind: string; title: string }[],
   shifts: (await db.query("select h.id, h.starts_at, s.name as site from shifts h join sites s on s.id = h.site_id where h.person_id = $1 and h.status in ('draft', 'scheduled') and h.starts_at > now() order by h.starts_at limit 50", [id])).rows as { id: string; starts_at: Date; site: string }[],
 }));
-export const adminActions = { "org.settings": settings, "person.invite": invite, "person.update": update, "person.invite_again": inviteAgain, "person.mfa_reset": resetApp, "clearance.decide": clearance, "messages.retry": retryMessages, "site.save": site, "support.grant": grant, "support.revoke": revoke };
+export const adminActions = { "org.settings": settings, "org.notice": notice, "person.invite": invite, "person.update": update, "person.invite_again": inviteAgain, "person.mfa_reset": resetApp, "clearance.decide": clearance, "messages.retry": retryMessages, "site.save": site, "support.grant": grant, "support.revoke": revoke };
 
 export const planView = (p: Principal) => inTenant(p, async ({ db }) => (await db.query("select plan, seat_limit, site_limit, billing_url, price_note, (select count(*)::int from people where active) as people, (select count(*)::int from sites where active) as sites from organisations where id = $1", [p.organisationId])).rows[0] as { plan: string; seat_limit: number | null; site_limit: number | null; billing_url: string | null; price_note: string; people: number; sites: number });
 export const supportGrants = (p: Principal) => inTenant(p, async ({ db }) => { need(p, "admin.manage"); return (await db.query("select id, reason, expires_at, redeemed_by, redeemed_at, revoked_at from support_grants order by created_at desc limit 50")).rows as { id: string; reason: string; expires_at: Date; redeemed_by: string | null; redeemed_at: Date | null; revoked_at: Date | null }[]; });
@@ -210,6 +212,7 @@ export const platformActions = {
     } },
   "signup.close": { schema: z.object({ id: z.uuid() }), run: async (a: PlatformAdmin, i: { id: string }) => { if (!(await platformPool().query("update signup_requests set status = 'closed' where id = $1 and status = 'new'", [i.id])).rowCount) throw notFoundError("That request"); await platformAudit(a, "signup.closed", null, i); } },
   ...platformPasswordActions,
+  ...vardrenActions,
   "org.password": setTemporary,
   "org.mfa": removeAdminApp,
   "support.redeem": { schema: z.object({ code: z.string().trim().min(10).max(80) }), run: async (a: PlatformAdmin, i: { code: string }) => {

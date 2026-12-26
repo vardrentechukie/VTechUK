@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test --experimental-strip-types tests/*.test.mjs",
     "test:db": "node --experimental-transform-types --no-warnings --test tests/db/*.test.mjs",
-    "test:e2e": "node tests/e2e/run.mjs && node tests/e2e/roster.mjs && node tests/e2e/people.mjs && node tests/e2e/incidents.mjs && node tests/e2e/market.mjs && node tests/e2e/auth.mjs",
+    "test:e2e": "node tests/e2e/run.mjs && node tests/e2e/roster.mjs && node tests/e2e/people.mjs && node tests/e2e/incidents.mjs && node tests/e2e/privacy.mjs && node tests/e2e/market.mjs && node tests/e2e/auth.mjs",
     "db:migrate": "node scripts/migrate.mjs",
     "db:seed:dev": "node scripts/seed-dev.mjs"
   },
@@ -27,7 +27,7 @@
     "idb": "^8.0.4",
     "jsqr": "^1.4.0",
     "lucide-react": "^1.95.0",
-    "next": "16.5.0",
+    "next": "^16.5.3",
     "pdf-lib": "^1.17.1",
     "pg": "^8.16.0",
     "qrcode": "^1.5.4",

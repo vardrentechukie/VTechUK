@@ -17,8 +17,8 @@ import { loadRecord } from "./records";
 import { readiness } from "./shifts";
 import { fingerprint, readFile } from "./storage";
 
-const zipResponse = (zip: yazl.ZipFile, name: string) => { zip.end(); return new Response(Readable.toWeb(zip.outputStream as Readable) as ReadableStream, { headers: { "content-type": "application/zip", "content-disposition": `attachment; filename="${name}"`, "cache-control": "private, no-store" } }); };
-const safeName = (s: string) => s.replace(/[^\w.() -]+/g, "_").slice(0, 120);
+export const zipResponse = (zip: yazl.ZipFile, name: string) => { zip.end(); return new Response(Readable.toWeb(zip.outputStream as Readable) as ReadableStream, { headers: { "content-type": "application/zip", "content-disposition": `attachment; filename="${name}"`, "cache-control": "private, no-store" } }); };
+export const safeName = (s: string) => s.replace(/[^\w.() -]+/g, "_").slice(0, 120);
 const digest = (b: Uint8Array | string) => createHash("sha256").update(b).digest("hex");
 
 /** Everything held about one record, for police, insurers or solicitors: untouched originals, their fingerprints, and who has handled them. */

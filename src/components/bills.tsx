@@ -1,0 +1,11 @@
+import { invoiceStates, stateOf } from "@/domain/invoice";
+import { dateText } from "@/domain/time";
+import type { Bill } from "@/server/vardren";
+import { ActButton, ActionForm } from "./form";
+import { Empty, pounds } from "./ui";
+/** Vardren's own invoices, as the platform console and the customer each see them. */
+export function BillTable({ list, today, platform, named }: { list: Bill[]; today: string; platform?: boolean; named?: boolean }) {
+  if (!list.length) return <Empty>No invoices yet.</Empty>;
+  return <table className="cards"><thead><tr><th>Invoice</th>{named && <th>Organisation</th>}<th>For</th><th>Pay by</th><th className="num">Total</th><th>State</th>{platform && <th><span className="sr">Change</span></th>}</tr></thead><tbody>{list.map((b) => { const [label, tone] = invoiceStates[stateOf(b, today)]; return <tr key={b.id}><td><a className="main" href={platform ? `/api/platform/bill/${b.id}` : `/api/files/bill/${b.id}`}>{b.credit_number ? `${b.credit_number}, credits ${b.number}` : b.number}</a></td>{named && <td data-label="Organisation"><a href={`/platform/org/${b.organisation_id}`}>{b.organisation}</a></td>}<td data-label="For">{b.lines[0]?.text}<div className="small muted">{dateText(b.period_from)} to {dateText(b.period_to)}</div></td><td data-label="Pay by">{dateText(b.due_on!)}</td><td data-label="Total" className="num">{pounds(b.credit_number ? -b.total_pence : b.total_pence)}</td><td data-label="State"><span className={`state ${tone}`}>{label}</span></td>
+    {platform && <td>{b.status === "issued" && <details><summary className="small">Paid or cancel</summary><div className="stack"><ActionForm target={{ action: "bill.paid", platform: true }} extra={{ id: b.id }} submit="Mark as paid" fields={[{ name: "paidOn", label: "Paid on", type: "date", required: true, value: today }]} /><ActButton target={{ action: "bill.credit", platform: true }} input={{ id: b.id }} label="Cancel it" tone="quiet small" confirm="A credit note is made and the customer is told not to pay." ask={{ name: "reason", label: "Why?" }} /></div></details>}{b.status === "paid" && <ActButton target={{ action: "bill.credit", platform: true }} input={{ id: b.id }} label="Refunded" tone="quiet small" confirm="Send the money back yourself. This makes the credit note." ask={{ name: "reason", label: "Why?" }} />}</td>}</tr>; })}</tbody></table>;
+}
