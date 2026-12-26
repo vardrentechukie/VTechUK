@@ -1,0 +1,2 @@
+/** Where you are in a longer form. Finished steps can be opened again, and nothing typed is lost. */
+export const Steps = ({ names, at, go }: { names: readonly string[]; at: number; go: (n: number) => void }) => <ol className="steps" aria-label="Steps">{names.map((s, i) => <li key={s} className={i < at ? "past" : ""} aria-current={i === at ? "step" : undefined}>{i < at ? <button type="button" className="link" onClick={() => go(i)}>{s}</button> : s}</li>)}</ol>;

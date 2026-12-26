@@ -117,7 +117,7 @@ const move = action(z.object({ id: z.uuid(), to: z.enum(["draft", "approved", "l
   await audit("pay_run.moved", { type: "pay_run", id }, { from: run.status, to });
 });
 const multiplier = z.string().trim().regex(/^([1-5](\.\d{1,2})?)?$/, "Use a number between 1 and 5, such as 1.5").default("");
-const rate = action(z.object({ nightMultiplier: multiplier, weekendMultiplier: multiplier, holidayMultiplier: multiplier, scope: z.enum(["Default", "Role", "Employee"]), personId: z.uuid().nullish().or(z.literal("").transform(() => null)), jobTitle: z.string().trim().max(100).default(""), hourly: z.string(), overtimeMultiplier: multiplier, startsOn: z.iso.date() }), async ({ p, db, audit }, i) => {
+export const rate = action(z.object({ nightMultiplier: multiplier, weekendMultiplier: multiplier, holidayMultiplier: multiplier, scope: z.enum(["Default", "Role", "Employee"]), personId: z.uuid().nullish().or(z.literal("").transform(() => null)), jobTitle: z.string().trim().max(100).default(""), hourly: z.string(), overtimeMultiplier: multiplier, startsOn: z.iso.date() }), async ({ p, db, audit }, i) => {
   need(p, "payroll.manage", "payroll");
   needRecentSignIn(p);
   if (i.scope === "Employee" && !i.personId) throw new HttpError(400, "Choose the person");

@@ -3,7 +3,7 @@ import { questionsOf } from "./patrol.ts";
 import type { Capability, ModuleId } from "./access.ts";
 
 /** Registers share one storage and one set of screens. Adding a kind here adds its list, form, history, permissions and expiry checks. */
-export type KindField = { key: string; label: string; type: "text" | "long" | "date" | "number" | "money" | "select" | "days" | "time"; required?: boolean; options?: readonly string[]; hint?: string };
+export type KindField = { key: string; label: string; type: "text" | "long" | "date" | "number" | "money" | "select" | "days" | "time"; required?: boolean; options?: readonly string[]; hint?: string; /** Filled in by whoever manages the register, and never by the person asking. */ office?: boolean };
 export type KindStatus = { id: string; label: string; tone: "neutral" | "good" | "warn" | "bad" };
 export type KindMove = { from: readonly string[]; to: string; label: string; confirm?: string };
 export type RegisterKindDef = {
@@ -48,6 +48,9 @@ export const registerKinds: readonly RegisterKindDef[] = [
     fields: [pick("step", "Step", ["Personal details", "Right to work", "Vetting", "Licence check", "Contract", "Payroll details", "Uniform and equipment", "Site induction"]), date("dueDate", "Due"), long("notes", "Notes")] },
   { id: "restriction", label: "Placement restriction", plural: "Restrictions", prefix: "RST", group: "People", module: "people", manage: "workforce.manage", person: true, site: true, expiry: "Ends", titleFrom: "askedBy", ...live, note: "Stops this person being given shifts at the site. Record who asked, not allegations.",
     fields: [pick("askedBy", "Asked for by", ["Client", "Company", "The officer"]), long("notes", "Notes")] },
+  { id: "query", label: "Question", plural: "Questions", prefix: "QRY", group: "People", module: "people", manage: "workforce.manage", self: "create", person: true, titleFrom: "topic", note: "For everyday questions about pay, hours and shifts. Everyone who manages your sites can read it, so use Messages for anything private.",
+    statuses: [s("open", "Waiting for an answer", "warn"), s("done", "Answered", "good")], moves: [{ from: ["open"], to: "done", label: "Mark as answered" }, { from: ["done"], to: "open", label: "Reopen" }],
+    fields: [pick("topic", "What is it about?", ["My pay", "My hours or attendance", "A shift", "Uniform or equipment", "Something else"]), long("question", "Your question", true), { ...long("answer", "Answer"), office: true }] },
   { id: "equipment", label: "Equipment", plural: "Equipment", prefix: "EQP", group: "People", module: "people", manage: "workforce.manage", self: "read", person: true, titleFrom: "item", fields: [t("item", "Item", true), t("serial", "Serial number"), date("issuedOn", "Issued")],
     statuses: [s("issued", "Issued", "good"), s("returned", "Returned"), s("lost", "Lost", "bad")], moves: [{ from: ["issued"], to: "returned", label: "Mark returned" }, { from: ["issued"], to: "lost", label: "Mark lost" }] },
 

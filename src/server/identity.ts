@@ -26,15 +26,15 @@ const at = (realm: Realm) => (realm === "platform" ? { logins: "platform_logins"
 /** This service only signs people in to its own side. */
 const served = (realm: Realm) => { const s = process.env.SURFACE ?? "company"; return s === "all" || (realm === "platform") === (s === "platform"); };
 
-export type Account = { realm: Realm; who: string; email: string; name: string; role: Role | "platform" };
-const needsCode = (a: Account) => a.role !== "officer";
+export type Account = { realm: Realm; who: string; email: string; name: string; role: Role | "platform"; /** An officer who has been asked to use an app as well. */ strict?: boolean };
+const needsCode = (a: Account) => a.role !== "officer" || a.strict === true;
 /** Always on in the live system. Elsewhere it is a setting, so that tests can cover both. */
 export const codesRequired = () => process.env.REQUIRE_MFA === "1" || Boolean(process.env.K_SERVICE);
 async function accountBy(db: PoolClient, realm: Realm, by: { email: string } | { who: string }): Promise<Account | null> {
   const [column, value] = "email" in by ? ["email", by.email.trim().toLowerCase()] : [realm === "platform" ? "email" : "id", by.who];
   if (realm === "platform") { const r = (await db.query("select email from platform_admins where active and email = $1", [value])).rows[0]; return r ? { realm, who: r.email, email: r.email, name: r.email, role: "platform" } : null; }
-  const r = (await db.query(`select p.id, p.email, p.display_name, p.role from people p join organisations o on o.id = p.organisation_id where p.active and o.status = 'active' and p.${column} = $1`, [value])).rows[0];
-  return r ? { realm, who: r.id, email: r.email, name: r.display_name, role: r.role } : null;
+  const r = (await db.query(`select p.id, p.email, p.display_name, p.role, p.mfa_required from people p join organisations o on o.id = p.organisation_id where p.active and o.status = 'active' and p.${column} = $1`, [value])).rows[0];
+  return r ? { realm, who: r.id, email: r.email, name: r.display_name, role: r.role, strict: r.mfa_required } : null;
 }
 export async function realmFor(org: string | null): Promise<Realm | null> {
   const realm = org === null ? "platform" : ((await appPool().query("select id from organisation_for_slug($1)", [org.trim().toLowerCase()])).rows[0]?.id ?? null);

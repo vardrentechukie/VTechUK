@@ -1,5 +1,5 @@
 export class HttpError extends Error {
-  constructor(readonly status: 400 | 401 | 403 | 404 | 409 | 410 | 413 | 429 | 503, message: string, readonly extra: { code?: string; issues?: { path: string; message: string }[] } = {}) {
+  constructor(readonly status: 400 | 401 | 403 | 404 | 409 | 410 | 413 | 429 | 503, message: string, readonly extra: { code?: string; issues?: { path: string; message: string }[]; /** What the rota rules found, so the screen can explain each one. */ conflicts?: { rule: string; message: string; blocking: boolean }[] } = {}) {
     super(message);
   }
 }
