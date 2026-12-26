@@ -7,6 +7,7 @@ import type { Letter } from "@/domain/letter";
 import { action, inTenant, limit, writeAudit } from "./action";
 import { appPool, withTenant } from "./db";
 import { HttpError, notFoundError, refuse } from "./errors";
+import { clientIncidents } from "./incidents";
 import { clientInvoiceFile, clientInvoices } from "./invoices";
 import { notify, peopleCovering } from "./notify";
 import { sendOutbox } from "./outbox";
@@ -108,7 +109,7 @@ async function withClient<T>(work: (db: PoolClient, c: ClientSession) => Promise
 export const clientHome = (q: { site?: string; from: string; to: string }) => withClient(async (db, c) => {
   const site = c.sites.find((s) => s.id === q.site) ?? c.sites[0], report = site ? await siteReport(db, site.id, q.from, q.to) : null;
   if (site) await writeAudit(db, c.org, null, "client_login.viewed", { type: "site", id: site.id }, { login: c.userId, from: q.from, to: q.to });
-  return { c, site, report, invoices: c.seeInvoices ? await clientInvoices(db, c.clientId) : null };
+  return { c, site, report, incidents: site ? await clientIncidents(db, site.id, q.from, q.to) : [], invoices: c.seeInvoices ? await clientInvoices(db, c.clientId) : null };
 });
 export const clientFile = (id: string) => withClient(async (db, c) => { if (!c.seeInvoices) throw notFoundError("That invoice"); const f = await clientInvoiceFile(db, c.clientId, id, c); await writeAudit(db, c.org, null, "invoice.downloaded", { type: "invoice", id }, { login: c.userId }); return f; });
 export async function closeClient(): Promise<void> {

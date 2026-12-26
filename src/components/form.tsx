@@ -93,7 +93,7 @@ export function ActionForm({ target, fields, extra, submit, go, once, newId, two
 }
 
 /** One change on one button. With `confirm`, a dialog says what will happen first; with `ask`, it also collects a reason. */
-export function ActButton({ target, input, label, tone = "", confirm, ask, once, go, title }: { target: ActionTarget; input: Record<string, unknown>; label: string; tone?: string; confirm?: string; ask?: { name: string; label: string }; once?: Once; go?: string; title?: string }) {
+export function ActButton({ target, input, label, tone = "", confirm, ask, once, go, title }: { target: ActionTarget; input: Record<string, unknown>; label: string; tone?: string; confirm?: string; ask?: { name: string; label: string; optional?: boolean }; once?: Once; go?: string; title?: string }) {
   const router = useRouter();
   const box = useRef<HTMLDialogElement>(null);
   const [busy, setBusy] = useState(false);
@@ -116,7 +116,7 @@ export function ActButton({ target, input, label, tone = "", confirm, ask, once,
     {!asks && <Problem reply={bad} />}
     {asks && <dialog ref={box} aria-labelledby={id}><form className="form" onSubmit={(e) => { e.preventDefault(); void send(ask ? { [ask.name]: String(new FormData(e.currentTarget).get(ask.name) ?? "") } : {}); }}>
       <div><h2 id={id}>{title ?? label}</h2>{confirm && <p>{confirm}</p>}</div>
-      {ask && !shown && <Field spec={{ name: ask.name, label: ask.label, type: "long", required: true }} values={{}} />}
+      {ask && !shown && <Field spec={{ name: ask.name, label: ask.label, type: "long", required: !ask.optional }} values={{}} />}
       <Problem reply={bad} />
       {shown && once ? <><ShownOnce label={once.label} value={shown} /><div><button type="button" className="btn" onClick={() => { box.current?.close(); setShown(null); }}>Done</button></div></>
         : <div className="row"><button className={`btn ${tone.replace(/quiet|small/g, "")}`} disabled={busy}>{busy ? "Working…" : label}</button><button type="button" className="btn quiet" onClick={() => box.current?.close()}>Cancel</button></div>}

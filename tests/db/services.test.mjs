@@ -19,7 +19,7 @@ test("Theo's lookups return what the person can see, and nothing medical", { ski
   const results = [];
   const script = (calls) => { let turn = 0; return async ({ contents }) => { const last = contents.at(-1).parts.filter((x) => x.functionResponse); if (last.length) results.push(...last.map((x) => x.functionResponse)); turn += 1; return turn === 1 ? { content: { role: "model", parts: [] }, calls, text: "" } : { content: { role: "model", parts: [] }, calls: [], text: "Done" }; }; };
   const ask = async (who, calls) => { results.length = 0; const r = await runTheo(await principal(who), "q", [], script(calls)); return { r, out: JSON.stringify(results) }; };
-  const ruth = await ask("Ruth Adeyemi", [{ name: "find_records", args: {} }, { name: "who_is_working", args: {} }, { name: "expiring_compliance", args: { withinDays: 60 } }]);
+  const ruth = await ask("Ruth Adeyemi", [{ name: "find_records", args: { text: "Forced shutter" } }, { name: "who_is_working", args: {} }, { name: "expiring_compliance", args: { withinDays: 60 } }]);
   assert.equal(ruth.r.text, "Done"); assert.deepEqual(ruth.r.tools, ["find_records", "who_is_working", "expiring_compliance"]);
   assert.match(ruth.out, /Forced shutter/); assert.match(ruth.out, /Marcus B\./); assert.doesNotMatch(ruth.out, /First aid given|Marcus Bell|Northfield/);
   const officer = await ask("Ewa Kowalska", [{ name: "find_records", args: {} }, { name: "expiring_compliance", args: {} }]);
@@ -27,7 +27,7 @@ test("Theo's lookups return what the person can see, and nothing medical", { ski
   const odd = await ask("Ruth Adeyemi", [{ name: "delete_everything", args: {} }, { name: "constructor", args: {} }, { name: "find_records", args: { status: "nonsense" } }]);
   assert.equal(odd.out.match(/"error"/g).length, 3);
   // Links only for what the answer names, and only to things this person can open. Everything looked at is kept for the audit trail.
-  const real = (JSON.parse(ruth.out)[0].response, ruth.out.match(/INC-\d{4}-\d{6}/)[0]), named = await runTheo(await principal("Ruth Adeyemi"), "q", [], (() => { let n = 0; return async () => ({ content: { role: "model", parts: [] }, calls: n++ ? [] : [{ name: "find_records", args: {} }], text: `See ${real} and INC-2026-000000` }); })());
+  const any = await ask("Ruth Adeyemi", [{ name: "find_records", args: {} }]), real = any.out.match(/INC-\d{4}-\d{6}/)[0], named = await runTheo(await principal("Ruth Adeyemi"), "q", [], (() => { let n = 0; return async () => ({ content: { role: "model", parts: [] }, calls: n++ ? [] : [{ name: "find_records", args: {} }], text: `See ${real} and INC-2026-000000` }); })());
   assert.deepEqual(named.sources.map((s) => s.label), [real]); assert.match(named.sources[0].href, /^\/office\/records\//); assert.ok(named.looked.length > 1);
   const loop = await runTheo(await principal("Ruth Adeyemi"), "q", [], async () => ({ content: { role: "model", parts: [] }, calls: [{ name: "find_records", args: {} }], text: "" })); assert.match(loop.text, /narrower/);
 });
