@@ -13,6 +13,7 @@ import { clearSecondFactor, invitation, prepareTemporary, setTemporaryPassword, 
 import { notify, peopleCovering } from "./notify";
 import { platformPasswordActions, removeAdminApp, setTemporary } from "./passwords";
 import { need, needRecentSignIn, type PlatformAdmin, type Principal } from "./principal";
+import { domainActions } from "./tenant/domain-admin";
 
 export type PersonRow = { id: string; employee_no: string; display_name: string; email: string; job_title: string; role: Role; capabilities: string[]; site_ids: string[]; opted_out_on: string | null; team: string; starts_on: string | null; ends_on: string | null; active: boolean; stage: Stage; primary_site: string | null; version: number; joined: boolean; /** Has an authenticator app. */ app: boolean };
 export const listPeople = (p: Principal) => inTenant(p, async ({ db }) => {
@@ -210,6 +211,7 @@ export const platformActions = {
     } },
   "signup.close": { schema: z.object({ id: z.uuid() }), run: async (a: PlatformAdmin, i: { id: string }) => { if (!(await platformPool().query("update signup_requests set status = 'closed' where id = $1 and status = 'new'", [i.id])).rowCount) throw notFoundError("That request"); await platformAudit(a, "signup.closed", null, i); } },
   ...platformPasswordActions,
+  ...domainActions,
   "org.password": setTemporary,
   "org.mfa": removeAdminApp,
   "support.redeem": { schema: z.object({ code: z.string().trim().min(10).max(80) }), run: async (a: PlatformAdmin, i: { code: string }) => {
