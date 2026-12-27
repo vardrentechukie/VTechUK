@@ -6,16 +6,16 @@ import { GoogleButton } from "./google-button";
 
 type Answer = { home: string; recovery?: string[] } | { step: "code"; token: string } | { step: "enrol"; token: string; secret: string; address: string };
 type Step = { is: "details" } | { is: "forgot" } | { is: "code"; token: string } | { is: "enrol"; token: string; secret: string; address: string } | { is: "saved"; codes: string[]; home: string };
-export function SignIn({ googleClientId, dev, platform, changed, next }: { googleClientId: string; dev: boolean; platform: boolean; changed: boolean; next: string }) {
+export function SignIn({ googleClientId, dev, platform, changed, next, fixedOrg = null }: { googleClientId: string; dev: boolean; platform: boolean; changed: boolean; next: string; /** Set on a company address: the organisation is that company and cannot be changed. */ fixedOrg?: string | null }) {
   const [step, setStep] = useState<Step>({ is: "details" });
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; good?: boolean } | null>(changed ? { text: "Your new password is saved. Sign in with it now.", good: true } : null);
-  const [org, setOrg] = useState("");
+  const [org, setOrg] = useState(fixedOrg ?? "");
   /** Known from last time, so it is shown, not asked for. */
-  const [known, setKnown] = useState(false);
+  const [known, setKnown] = useState(!!fixedOrg);
   const [shown, setShown] = useState(false);
   const [spare, setSpare] = useState(false);
-  useEffect(() => { const t = setTimeout(() => { const typed = (document.getElementById("org") as HTMLInputElement | null)?.value, last = localStorage.getItem("vardren.org") ?? ""; if (typed) setOrg(typed); else if (last) { setOrg(last); setKnown(true); } }, 0); return () => clearTimeout(t); }, []);
+  useEffect(() => { if (fixedOrg) return; const t = setTimeout(() => { const typed = (document.getElementById("org") as HTMLInputElement | null)?.value, last = localStorage.getItem("vardren.org") ?? ""; if (typed) setOrg(typed); else if (last) { setOrg(last); setKnown(true); } }, 0); return () => clearTimeout(t); }, [fixedOrg]);
   const where = platform ? null : org.trim().toLowerCase();
 
   const leave = (home: string) => { location.href = next && next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") ? next : home; };
@@ -37,7 +37,7 @@ export function SignIn({ googleClientId, dev, platform, changed, next }: { googl
 
   const message = said && <p role={said.good ? "status" : "alert"} className={`note ${said.good ? "good" : "bad"}`}>{said.text}</p>;
   const back = (label: string) => <button type="button" className="link" onClick={() => { setSaid(null); setStep({ is: "details" }); }}>{label}</button>;
-  const organisation = <>{!platform && known && <p className="known"><span>Organisation <strong>{org}</strong></span><button type="button" className="link" onClick={() => { setKnown(false); setOrg(""); setTimeout(() => document.getElementById("org")?.focus(), 0); }}>Change</button></p>}
+  const organisation = <>{!platform && known && <p className="known"><span>Organisation <strong>{org}</strong></span>{!fixedOrg && <button type="button" className="link" onClick={() => { setKnown(false); setOrg(""); setTimeout(() => document.getElementById("org")?.focus(), 0); }}>Change</button>}</p>}
     {!platform && !known && <div className="field"><label htmlFor="org">Organisation code</label><input id="org" name="org" className="input" required value={org} onChange={(e) => setOrg(e.target.value)} autoCapitalize="none" autoComplete="organization" spellCheck={false} aria-describedby="org-h" /><span id="org-h" className="hint">It is in your invitation email.</span></div>}</>;
   if (step.is === "saved") return <div className="form"><h1>Keep these recovery codes</h1><RecoveryCodes codes={step.codes} /><button type="button" className="btn" onClick={() => leave(step.home)}>I have saved them</button></div>;
   if (step.is === "enrol") return <form className="form" onSubmit={code}><h1>Set up your authenticator app</h1><p>Your role needs a second step to sign in.</p><SetUp secret={step.secret} address={step.address} />{message}<button className="btn" disabled={busy}>{busy ? "Checking…" : "Continue"}</button>{back("Start again")}</form>;

@@ -6,6 +6,7 @@ import { capabilitiesFor, homeFor, type Capability, type ModuleId, type Role } f
 import { platformPool, withTenant } from "./db";
 import { HttpError, refuse } from "./errors";
 import { codesRequired, readSession, sessionHours } from "./identity";
+import { wrongWorkspace } from "./tenant/current-tenant";
 
 /** The __Host- prefix makes browsers refuse a cookie set by another vardren.co.uk address or without encryption. */
 const live = process.env.NODE_ENV === "production";
@@ -50,13 +51,14 @@ export async function principalFromCookie(cookie: string | undefined): Promise<P
 /** For pages: the signed-in person, or the sign-in page. One lookup per request. */
 export const signedIn = cache(async (): Promise<Principal> => {
   const p = await principalFromCookie((await cookies()).get(sessionCookie)?.value);
-  if (!p) redirect("/login");
+  // A session for one company is never honoured at another company's address.
+  if (!p || (await wrongWorkspace(p.organisationId))) redirect("/login");
   return p;
 });
 /** For API routes: the signed-in person, or 401. */
 export async function requirePrincipal(): Promise<Principal> {
   const p = await principalFromCookie((await cookies()).get(sessionCookie)?.value);
-  if (!p) throw new HttpError(401, "Your session has ended. Sign in again.", { code: "signed-out" });
+  if (!p || (await wrongWorkspace(p.organisationId))) throw new HttpError(401, "Your session has ended. Sign in again.", { code: "signed-out" });
   return p;
 }
 export function need(p: Principal, capability: Capability, module?: ModuleId): void {

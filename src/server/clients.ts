@@ -51,7 +51,7 @@ const decide = action(z.object({ id: z.uuid(), to: z.enum(["active", "refused", 
   }
   await db.query("update client_users set status = $2, decided_by = $3 where id = $1", [id, to, p.id]);
   if (to === "stopped") await db.query("delete from client_sessions where client_user_id = $1", [id]);
-  if (to === "active") await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [p.organisationId, JSON.stringify({ to: u.email, subject: `${p.organisationName} has set up your account`, kind: "Client account", guest: true, name: u.name, heading: "Your client account is ready", text: `${p.organisationName} has set up an account for you, so you can see how your sites are being looked after whenever you like.\n\nThere is no password. Each time you sign in, we email you a code.`, facts: [["Company", p.organisationName], ["Your account", u.client], ["Your email", u.email]], action: "Sign in", link: `${process.env.PUBLIC_URL ?? ""}/client?org=${p.organisationSlug}`, warning: "This is for you alone. If you were not expecting it, check with the company before you sign in." } satisfies Letter & { to: string })]);
+  if (to === "active") await db.query("insert into outbox (organisation_id, channel, payload) values ($1, 'email', $2)", [p.organisationId, JSON.stringify({ to: u.email, subject: `${p.organisationName} has set up your account`, kind: "Client account", guest: true, name: u.name, heading: "Your client account is ready", text: `${p.organisationName} has set up an account for you, so you can see how your sites are being looked after whenever you like.\n\nThere is no password. Each time you sign in, we email you a code.`, facts: [["Company", p.organisationName], ["Company code", p.organisationSlug], ["Your account", u.client], ["Your email", u.email]], action: "Sign in", link: `${process.env.PUBLIC_URL ?? ""}/client?org=${p.organisationSlug}`, warning: "This is for you alone. If you were not expecting it, check with the company before you sign in." } satisfies Letter & { to: string })]);
   await audit(`client_login.${to}`, { type: "client_user", id }, { email: u.email });
 });
 export const clientActions = { "client.ask": ask, "client.decide": decide };
@@ -81,11 +81,15 @@ export async function openClient(slug: string, email: string, code: string, ip: 
   const org = await orgFor(slug), wrong = new HttpError(401, "That code is not right, or it has run out. Check it, or ask for another.");
   if (!org) throw wrong;
   // The try is counted in its own transaction, so a wrong guess still counts.
-  const c = await withTenant(org, async (db) => { const u = await userBy(db, email); return u && (await db.query("update client_codes set attempts = attempts + 1 where id = (select id from client_codes where client_user_id = $1 order by id desc limit 1) and used_at is null and expires_at > now() and attempts < 5 returning id, code_hash, client_user_id", [u.id])).rows[0]; });
-  if (!c || !timingSafeEqual(Buffer.from(c.code_hash), Buffer.from(hash(c.client_user_id + code)))) throw wrong;
+  // Every code still live counts: an earlier email is still good until it runs out, and a wrong guess counts against each of them.
+  const codes = await withTenant(org, async (db) => { const u = await userBy(db, email); return u ? (await db.query("update client_codes set attempts = attempts + 1 where client_user_id = $1 and used_at is null and expires_at > now() and attempts < 5 returning id, code_hash, client_user_id", [u.id])).rows : []; });
+  const guess = hash((codes[0]?.client_user_id ?? "") + code);
+  const c = codes.find((row) => timingSafeEqual(Buffer.from(row.code_hash), Buffer.from(guess)));
+  if (!c) throw wrong;
   const secret = randomBytes(32).toString("base64url");
   const good = await withTenant(org, async (db) => {
     if (!(await db.query("update client_codes set used_at = now() where id = $1 and used_at is null", [c.id])).rowCount) return false;
+    await db.query("update client_codes set used_at = now() where client_user_id = $1 and used_at is null", [c.client_user_id]);
     await db.query("delete from client_sessions where expires_at < now()");
     await db.query("insert into client_sessions (token_hash, organisation_id, client_user_id, expires_at) values ($1, $2, $3, now() + make_interval(hours => $4))", [hash(secret), org, c.client_user_id, hours]);
     await db.query("update client_users set last_seen_at = now() where id = $1", [c.client_user_id]);
