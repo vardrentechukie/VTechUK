@@ -170,9 +170,16 @@ export const platformHome = async () => ({
   organisations: (await platformPool().query<OrgRow>("select id, slug, legal_name, status, plan, modules, seat_limit, site_limit, billing_url, price_note, created_at from organisations order by legal_name")).rows,
   requests: (await platformPool().query<SignupRow>("select id, company, name, email, phone, officers, message, created_at from signup_requests where status = 'new' order by created_at limit 100")).rows,
   jobs: (await platformPool().query("select distinct on (job) job, ok, detail, finished_at from job_runs order by job, id desc")).rows as { job: string; ok: boolean; detail: Record<string, unknown>; finished_at: Date }[],
-  audit: (await platformPool().query("select a.id, a.actor, a.action, a.detail, a.created_at, o.legal_name from platform_audit a left join organisations o on o.id = a.organisation_id order by a.id desc limit 100")).rows as { id: string; actor: string; action: string; detail: Record<string, unknown>; created_at: Date; legal_name: string | null }[],
+  audit: (await platformPool().query("select a.id, a.actor, a.action, a.detail, a.created_at, coalesce(o.legal_name, a.detail ->> 'legalName') as legal_name from platform_audit a left join organisations o on o.id = a.organisation_id order by a.id desc limit 100")).rows as { id: string; actor: string; action: string; detail: Record<string, unknown>; created_at: Date; legal_name: string | null }[],
 });
 const recent = (a: PlatformAdmin) => needRecentSignIn(a);
+export type DeletedOrg = { legalName: string; slug: string; rows: number; documentFiles: number; evidenceFiles: number; at: Date };
+/** What was deleted, for the notice after deleting an organisation. Read from the platform audit, which outlives the organisation. */
+export async function deletedOrganisation(id: string): Promise<DeletedOrg | null> {
+  if (!z.uuid().safeParse(id).success) return null;
+  const row = (await platformPool().query("select detail, created_at from platform_audit where action = 'organisation.deleted' and organisation_id = $1 order by id desc limit 1", [id])).rows[0];
+  return row ? { ...(row.detail as Omit<DeletedOrg, "at">), at: row.created_at } : null;
+}
 const cap = z.union([z.literal("").transform(() => null), z.null(), z.coerce.number().int().min(1).max(100_000)]).default(null);
 export const platformActions = {
   "org.create": { schema: z.object({ legalName: z.string().trim().min(3).max(160), slug: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{1,40}$/, "Use lower-case letters, numbers and dashes"), adminName: z.string().trim().min(2).max(120), adminEmail: email, password: z.literal("").transform(() => undefined).or(z.string().max(1000)).optional(), /** Most guarding posts cannot be left empty, so this starts on. */ permanentPresence: z.boolean().default(true), /** The request this answers, if there was one. */ request: z.uuid().optional() }),
@@ -208,6 +215,22 @@ export const platformActions = {
       recent(a);
       if (!(await platformPool().query("update organisations set billing_url = nullif($2, ''), price_note = $3 where id = $1", [i.id, i.url, i.note])).rowCount) throw notFoundError("That organisation");
       await platformAudit(a, "organisation.billing_changed", i.id, i);
+    } },
+  "org.delete": { schema: z.object({ id: z.uuid(), confirm: z.string().trim().toLowerCase().min(1, "Type the organisation code") }),
+    /** Deletes everything the organisation holds. The database does the work in one transaction and refuses unless it is suspended and the code matches. */
+    run: async (a: PlatformAdmin, i: { id: string; confirm: string }) => {
+      recent(a);
+      const r = await platformPool().query<{ r: { slug: string; legalName: string; rows: Record<string, number>; documentKeys: string[]; evidenceFiles: number } }>("select delete_organisation($1, $2) as r", [i.id, i.confirm])
+        .catch((e: { code?: string }) => {
+          if (e.code === "P0002") throw notFoundError("That organisation");
+          if (e.code === "22023") throw new HttpError(400, "That is not this organisation's code, so nothing was deleted.");
+          if (e.code === "55000") throw new HttpError(409, "Suspend the organisation first, then delete it.");
+          throw e;
+        });
+      const d = r.rows[0].r, rows = Object.values(d.rows).reduce((n, x) => n + x, 0);
+      // The record of the deletion is kept: the platform audit is never deleted.
+      await platformAudit(a, "organisation.deleted", i.id, { slug: d.slug, legalName: d.legalName, rows, tables: Object.keys(d.rows).length, documentFiles: d.documentKeys.length, evidenceFiles: d.evidenceFiles });
+      return { id: i.id };
     } },
   "signup.close": { schema: z.object({ id: z.uuid() }), run: async (a: PlatformAdmin, i: { id: string }) => { if (!(await platformPool().query("update signup_requests set status = 'closed' where id = $1 and status = 'new'", [i.id])).rowCount) throw notFoundError("That request"); await platformAudit(a, "signup.closed", null, i); } },
   ...platformPasswordActions,
