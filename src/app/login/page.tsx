@@ -19,7 +19,7 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
   return <main className={`gate ${platform ? "night" : ""}`}><div className="entry">
     <div className="sheet">
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img className="mark" src={brand.assets.wordmark} alt={brand.name} width={136} />
+      <img className="mark" src={brand.assets.wordmarkReverse} alt={brand.name} width={136} />
       <SignIn dev={devMode()} platform={platform} changed={q.changed === "1"} next={q.next ?? ""} fixedOrg={tenant?.slug ?? null} googleClientId={setting("GOOGLE_CLIENT_ID") ?? ""} />
       {!platform && <p className="help">In danger now? <a href="tel:999">Call 999</a>. Do not wait to sign in.</p>}
     </div>

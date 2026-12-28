@@ -6,5 +6,5 @@ export const dynamic = "force-dynamic";
 export default function NewPassword() {
   return <main className="gate night"><div className="entry"><div className="sheet">
     {/* eslint-disable-next-line @next/next/no-img-element */}
-    <img className="mark" src={brand.assets.wordmark} alt={brand.name} width={136} /><Choose /></div></div></main>;
+    <img className="mark" src={brand.assets.wordmarkReverse} alt={brand.name} width={136} /><Choose /></div></div></main>;
 }

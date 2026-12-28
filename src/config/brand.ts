@@ -43,7 +43,7 @@ export const brand = {
     status: { success: "#16A34A", warning: "#D97706", critical: "#DC2626" },
   },
   /** Browser, installed-app and email chrome. */
-  chrome: { themeColour: "#ffffff", themeColourDark: "#000000", manifestThemeColour: "#ffffff", backgroundColour: "#FFFFFF" },
+  chrome: { themeColour: "#0b0b0b", themeColourDark: "#000000", manifestThemeColour: "#0b0b0b", backgroundColour: "#FFFFFF" },
   pwa: { startUrl: "/officer/", scope: "/officer/", display: "standalone" },
 } as const;
 
