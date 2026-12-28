@@ -12,13 +12,13 @@ import { KeepPlace } from "./keep-place";
 import { SignOut } from "./live";
 import { initials } from "./ui";
 
-/** Every signed-in desktop page: a black bar with the main menu, a row with this section's pages and the search, then the page. */
+/** Every signed-in desktop page: a white bar with the main menu, a row with this section's pages and the search, then the page. */
 export function Frame({ sections, home, name, detail, actions, children, menu, more, search, notes }: { sections: Section[]; home: string; name: string; detail: string; actions?: ReactNode; children: ReactNode; menu?: ReactNode; more?: ReactNode; search?: boolean; /** Unread notifications. Left out where there are none to have. */ notes?: number }) {
   return <div className="window"><div className="railbox no-print"><Rail sections={sections} more={more} />
     <div id="account" popover="auto" className="account"><div className="stack"><p><strong>{name}</strong><br /><span className="muted small">{detail}</span></p>{menu}<div><SignOut /></div></div></div></div>
     <div><header className="top no-print"><div className="mast"><a href={home}>
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img className="mark" src={brand.assets.wordmarkReverse} alt="Vardren home" width={122} height={26} /></a><div className="row">{notes !== undefined && <a className="bell" href="/office/notifications" aria-label={notes ? `Notifications, ${notes} new` : "Notifications"}><Bell aria-hidden />{notes > 0 && <span className="dot" aria-hidden>{notes > 99 ? "99+" : notes}</span>}</a>}{actions}<button type="button" className="me" popoverTarget="account" aria-label={`Your account: ${name}`}>{initials(name)}</button></div></div>
+      <img className="mark" src={brand.assets.wordmark} alt="Vardren home" width={122} height={26} /></a><div className="row">{notes !== undefined && <a className="bell" href="/office/notifications" aria-label={notes ? `Notifications, ${notes} new` : "Notifications"}><Bell aria-hidden />{notes > 0 && <span className="dot" aria-hidden>{notes > 99 ? "99+" : notes}</span>}</a>}{actions}<button type="button" className="me" popoverTarget="account" aria-label={`Your account: ${name}`}>{initials(name)}</button></div></div>
       <div className="sub"><Tabs sections={sections} />{search && <SearchBox />}</div></header>
       <main className="work" id="page"><KeepPlace of="page" />{children}</main></div></div>;
 }

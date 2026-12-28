@@ -56,8 +56,60 @@ export function collect(form: HTMLFormElement, fields: readonly FieldSpec[]): Re
   return out;
 }
 
-export function ActionForm({ target, fields, extra, submit, go, once, newId, two, children, tone = "", saved = "Saved" }: {
+export function ActionForm({ target, fields, extra, submit, go, once, newId, two, children, tone = "", saved = "Saved", auto = false }: {
   target: ActionTarget; fields: readonly FieldSpec[]; extra?: Record<string, unknown>; submit: string; /** Where to go afterwards. {id} is filled from the reply. */ go?: string; once?: Once; newId?: boolean; two?: boolean; children?: ReactNode; tone?: string; saved?: string;
+  /** Saves by itself as things change, with no button. For settings, not for anything that needs a reason or a second look. */ auto?: boolean;
+}) {
+  if (auto) return <AutoForm target={target} fields={fields} extra={extra} two={two}>{children}</AutoForm>;
+  return <ManualForm {...{ target, fields, extra, submit, go, once, newId, two, children, tone, saved }} />;
+}
+
+/** Saves a choice as soon as it is made, and typing once the person pauses or moves on. Nothing is sent while a field is not filled in properly. */
+function AutoForm({ target, fields, extra, two, children }: { target: ActionTarget; fields: readonly FieldSpec[]; extra?: Record<string, unknown>; two?: boolean; children?: ReactNode }) {
+  const router = useRouter();
+  const form = useRef<HTMLFormElement>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const busy = useRef(false), again = useRef(false), last = useRef("");
+  const [state, setState] = useState<"" | "waiting" | "saving" | "saved" | "invalid">("");
+  const [bad, setBad] = useState<Extract<Reply, { ok: false }> | null>(null);
+  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(fields.map((f) => [f.name, typeof f.value === "string" ? f.value : ""])));
+  // The latest from the server, such as a new version number after a save, without starting the form again.
+  const more = useRef(extra), extraKey = JSON.stringify(extra ?? {});
+  useEffect(() => { more.current = { ...more.current, ...JSON.parse(extraKey) }; }, [extraKey]);
+  const save = async () => {
+    const el = form.current;
+    if (!el) return;
+    if (busy.current) { again.current = true; return; }
+    if (!el.checkValidity()) { setState("invalid"); return; }
+    const text = JSON.stringify(collect(el, fields)), input = { ...JSON.parse(text), ...more.current };
+    if (text === last.current) { setState((s) => (s === "waiting" ? "saved" : s)); return; }
+    busy.current = true; setState("saving"); setBad(null);
+    const reply = await post(address(target), input);
+    busy.current = false;
+    if (!reply.ok) { setBad(reply); setState(""); return; }
+    last.current = text; setState("saved");
+    if (typeof reply.data?.version === "number" && more.current && "version" in more.current) more.current = { ...more.current, version: reply.data.version };
+    if (again.current) { again.current = false; return void save(); }
+    router.refresh();
+  };
+  const soon = (ms: number) => { if (timer.current) clearTimeout(timer.current); setState("waiting"); timer.current = setTimeout(() => { timer.current = null; void save(); }, ms); };
+  useEffect(() => { const el = form.current; if (el) last.current = JSON.stringify(collect(el, fields)); return () => { if (timer.current) clearTimeout(timer.current); }; }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const typed = (t: EventTarget) => (t instanceof HTMLTextAreaElement) || (t instanceof HTMLInputElement && ["text", "email", "tel", "url", "search", "number", ""].includes(t.type));
+  const known = new Set(fields.map((f) => f.name));
+  const said = { "": "Changes save by themselves", waiting: "Saving when you stop typing…", saving: "Saving…", saved: "All changes saved", invalid: "Not saved: check the highlighted field" }[state];
+  return <form ref={form} className={`form ${two ? "two" : ""}`} onSubmit={(e) => { e.preventDefault(); void save(); }}
+    onInput={(e) => { const t = e.target as HTMLInputElement; if (t.name) setValues((v) => ({ ...v, [t.name]: t.value })); if (typed(e.target)) soon(1200); }}
+    onChange={(e) => { if (!typed(e.target)) soon(0); }}
+    onBlur={(e) => { if (typed(e.target) && timer.current) soon(0); }}>
+    {fields.map((f) => <Field key={f.name} spec={f} values={values} issue={bad?.issues?.find((i) => i.path === f.name || `data.${i.path}` === f.name)?.message} />)}
+    {children}
+    <p className={`wide autosave ${state}`} role="status" aria-live="polite">{said}</p>
+    {bad && !bad.issues?.some((i) => known.has(i.path) || known.has(`data.${i.path}`)) && <div className="wide"><Problem reply={bad} /></div>}
+  </form>;
+}
+
+function ManualForm({ target, fields, extra, submit, go, once, newId, two, children, tone, saved }: {
+  target: ActionTarget; fields: readonly FieldSpec[]; extra?: Record<string, unknown>; submit: string; go?: string; once?: Once; newId?: boolean; two?: boolean; children?: ReactNode; tone: string; saved: string;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);

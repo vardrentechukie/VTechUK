@@ -102,10 +102,12 @@ const saveDetails = action(z.object({ id: z.uuid(), version: z.coerce.number().i
   }
   const next: Record<string, unknown> = { email: i.email ?? x.email, display_name: fullName(i), first_name: i.firstName, last_name: i.lastName, preferred_name: i.preferredName, employee_no: i.employeeNo, phone: i.phone, job_title: i.jobTitle, department: i.department, team: i.team, employment_type: i.employmentType, contract_hours: i.contractHours ?? null, line_manager: i.lineManager ?? null, starts_on: i.startsOn ?? null, ends_on: i.endsOn ?? null, opted_out_on: i.optedOutOn ?? null };
   const same = (a: unknown, b: unknown) => String(a ?? "") === String(b ?? "") || (a !== null && b !== null && a !== "" && b !== "" && Number(a) === Number(b)), changed = Object.keys(next).filter((k) => !same(x[k], next[k]));
-  if (!changed.length) return;
-  await db.query(`update people set ${changed.map((k, n) => `${k} = $${n + 2}`).join(", ")} where id = $1`, [i.id, ...changed.map((k) => next[k])]);
+  if (!changed.length) return { version: x.version };
+  const { rows } = await db.query(`update people set ${changed.map((k, n) => `${k} = $${n + 2}`).join(", ")} where id = $1 returning version`, [i.id, ...changed.map((k) => next[k])]);
   // Which details changed, not what they were: a phone number does not belong in a trail that is never deleted.
   await audit("person.details_changed", { type: "person", id: i.id }, { changed });
+  // The page saves as it goes, so it needs the new version for the next change.
+  return { version: rows[0].version as number };
 });
 const saveAccess = action(z.object({ id: z.uuid(), version: z.coerce.number().int(), ...access }), async (ctx, i) => {
   const { p, db, audit } = ctx;

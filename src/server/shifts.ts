@@ -3,7 +3,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { addDays, fromLondon, localParts } from "@/domain/time";
-import { createRecord } from "./records";
+import { createRecord, saveVersion } from "./records";
 import { acceptedTime } from "@/domain/record-input";
 import { action, inTenant, writeAudit } from "./action";
 import { checkPeople, type Conflict } from "./eligibility";
@@ -51,8 +51,14 @@ const finish = action(timed, async ({ p, db, audit }, { id, at }) => {
   if (s.person_id !== p.id) throw refuse("Only the person on the shift can end it");
   if (s.status === "finished") return;
   if (s.status !== "on") throw new HttpError(409, "That shift has not been started");
-  if ((await db.query("select 1 from records where author_id = $1 and type = 'lone_worker_check' and status in ('active', 'overdue')", [p.id])).rowCount) throw new HttpError(409, "Close your lone-worker check first, so the control room knows you are safe");
   const when = acceptedTime(at, new Date());
+  // Booking off is the officer saying they are safe and done, so any lone-worker check closes with it.
+  const checks = (await db.query("update records set status = 'resolved', resolved_at = now(), version = version + 1, updated_at = now() where author_id = $1 and type = 'lone_worker_check' and status in ('active', 'overdue') returning id, site_id, due_at < now() as late", [p.id])).rows;
+  for (const c of checks) {
+    await saveVersion(db, p.organisationId, p.id, c.id, "Closed when they finished their shift");
+    await audit("lone_worker.closed_by_finish", { type: "record", id: c.id }, { shift: id });
+    if (c.late) await notify(db, p.organisationId, await peopleCovering(db, c.site_id, ["controller", "supervisor"]), { title: "A lone worker who missed a check-in has finished their shift and is safe", href: "/control", urgent: true });
+  }
   // Paid from the planned start if someone books on early, to the minute they finish.
   const from = Math.max(s.started_at.getTime(), s.starts_at.getTime());
   const worked = Math.max(0, Math.round((when.getTime() - from) / 60_000) - s.break_minutes);
@@ -115,6 +121,8 @@ const codes = action(z.object({}), async ({ p, db, audit }) => {
   await audit("patrol.codes_made", undefined, { checkpoints: bare.length });
 });
 export const checkpointTags = (p: Principal) => inTenant(p, async ({ db }) => { need(p, "ops.manage"); return (await db.query("select i.id, i.title as name, s.name as site, coalesce(i.data->>'code', '') as code from items i join sites s on s.id = i.site_id where i.kind = 'checkpoint' and i.status = 'active' and i.site_id = any($1::uuid[]) order by s.name, (i.data->>'order')::numeric nulls last, i.title", [p.siteIds])).rows as { id: string; name: string; site: string; code: string }[]; });
+/** How often an officer at this site checks in, if everyone there works alone. */
+export const siteLoneMinutes = async (db: PoolClient, siteId: string) => ((await db.query("select lone_minutes from sites where id = $1", [siteId])).rows[0]?.lone_minutes as number | null) ?? null;
 /** Where the officer's phone measures its distance from. */
 export const sitePlace = async (db: PoolClient, siteId: string) => (await db.query("select latitude as lat, longitude as lng from sites where id = $1 and latitude is not null and longitude is not null", [siteId])).rows[0] as { lat: number; lng: number } | undefined;
 export const shiftActions = { "patrol.codes": codes, "shift.start": start, "shift.finish": finish, "shift.approve": approve, "patrol.scan": scan };
@@ -132,6 +140,17 @@ export async function shiftCompany(db: PoolClient, p: Principal, shift: ShiftRow
   const names = (await db.query("select p.display_name as n from shifts h join people p on p.id = h.person_id where h.site_id = $1 and h.status = 'on' and h.person_id <> $2 order by n", [shift.site_id, p.id])).rows.map((r) => r.n as string);
   const c = (await db.query("select count(*)::int as total, count(*) filter (where exists (select 1 from patrol_scans s where s.checkpoint_id = i.id and s.scanned_at >= $2))::int as done from items i where i.kind = 'checkpoint' and i.status = 'active' and i.site_id = $1", [shift.site_id, shift.started_at ?? shift.starts_at])).rows[0];
   return { names, done: c.done, total: c.total };
+}
+
+/** Half an hour after a shift should have ended, if nobody has booked off, the officer and the site's managers are told once. Their hours are not changed. */
+export async function sweepUnfinishedShifts(db: PoolClient, org: string): Promise<number> {
+  const { rows } = await db.query("update shifts set overrun_told_at = now() where status = 'on' and overrun_told_at is null and ends_at < now() - interval '30 minutes' returning id, site_id, person_id");
+  for (const s of rows) {
+    await writeAudit(db, org, null, "shift.not_finished", { type: "shift", id: s.id });
+    await notify(db, org, [s.person_id], { title: "You are still booked on. Finish your shift if you have left.", href: "/field", urgent: true });
+    await notify(db, org, (await peopleCovering(db, s.site_id, ["supervisor"])).filter((x) => x !== s.person_id), { title: "An officer has not booked off after their shift ended", href: "/office/shifts" });
+  }
+  return rows.length;
 }
 
 /** Fifteen minutes after a shift should have started, or after it was given to someone late, with nobody booked on, it is marked missed and the site's managers are told. */

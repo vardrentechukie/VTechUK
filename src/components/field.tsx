@@ -93,7 +93,7 @@ export function EntryForm({ person, type, sites, hint, critical, files: takesFil
 
 export type Check = { id: string; title: string; dueAt: string; interval: number };
 /** The lone-worker clock. Works without signal, but says plainly that nobody can see it until it has been sent. */
-export function LoneWorker({ person, server, sites, controlPhone, shiftLine }: { /** The shift this sits inside, shown on the same card. */ shiftLine: { title: string; site: string } | null; person: string; server: Check | null; sites: Site[]; controlPhone: string }) {
+export function LoneWorker({ person, server, sites, controlPhone, shiftLine, offered }: { /** The shift card is already offering check-ins with the start. */ offered?: boolean; /** The shift this sits inside, shown on the same card. */ shiftLine: { title: string; site: string } | null; person: string; server: Check | null; sites: Site[]; controlPhone: string }) {
   const store = `vardren.check.${person}`;
   const [check, setCheck] = useState<Check | null>(server);
   const [unsent, setUnsent] = useState(false);
@@ -128,6 +128,7 @@ export function LoneWorker({ person, server, sites, controlPhone, shiftLine }: {
   if (check) return <section className={`next lone ${late ? "alarm" : ""}`} aria-label="Lone-worker check">{shiftLine && <div><h2>{shiftLine.title}</h2><p className="small">{shiftLine.site}</p></div>}<div><p className="strong">{late ? "You have missed a check-in" : soon ? "Check in now, it is nearly due" : "Next check-in"}</p><Countdown className="big" to={check.dueAt} /><p className="small" style={{ marginTop: 6 }}>{check.title}. Every {check.interval} minutes.</p></div>{warning}
     <Slide label="Slide to check in" disabled={busy} onDone={() => { const at = new Date(); void change({ ...check, dueAt: new Date(at.getTime() + check.interval * 60_000).toISOString() }, "I am safe", "record.checkIn", { id: check.id, at: at.toISOString() }); }} />
     <button className="btn quiet" disabled={busy} onClick={() => change(null, "Finished lone working", "record.move", { id: check.id, to: "resolved" })}>I have finished lone working</button></section>;
+  if (offered) return null;
   return <section className="panel stack"><div className="row between"><h2>Working alone?</h2>{!starting && <button className="btn small" onClick={() => setStarting(true)}>Start check-ins</button>}</div>{warning}
     {starting && <form className="form" onSubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget), id = crypto.randomUUID(), at = new Date(), interval = Number(f.get("every")), title = String(f.get("where")); void change({ id, title, interval, dueAt: new Date(at.getTime() + interval * 60_000).toISOString() }, "Started lone working", "record.create", { id, type: "lone_worker_check", title, siteId: String(f.get("site") ?? "") || null, checkInMinutes: interval, occurredAt: at.toISOString() }); }}>
       <div className="field"><label htmlFor="where">Where will you be?</label><input id="where" name="where" className="input" required minLength={3} maxLength={160} autoComplete="off" /></div>
@@ -161,25 +162,41 @@ export function Assistance({ person, sites, controlPhone }: { person: string; si
       <button className="btn quiet" onClick={() => box.current?.close()}>{end ? "Close" : "Cancel"}</button></div></dialog></>;
 }
 
-/** Book on and off. The time recorded is when it was tapped, even if it sends later. */
-export function BookOn({ person, shift, quiet, place }: { person: string; shift: { id: string; status: string }; quiet?: boolean; /** The site. The phone works out how far away it is and sends only that. */ place?: { lat: number; lng: number } }) {
+/** Book on and off. The time recorded is when it was tapped, even if it sends later. Starting can also start lone-worker check-ins, and finishing closes them. */
+export function BookOn({ person, shift, quiet, place, lone }: { person: string; shift: { id: string; status: string; siteId: string; site: string }; quiet?: boolean; /** The site. The phone works out how far away it is and sends only that. */ place?: { lat: number; lng: number };
+  /** Minutes between check-ins when everyone at this site works alone. */ lone?: number | null }) {
   const router = useRouter();
   const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [alone, setAlone] = useState(Boolean(lone));
+  const [every, setEvery] = useState(String(lone ?? 30));
   const starting = shift.status !== "on";
+  const store = `vardren.check.${person}`;
   async function go() {
     setBusy(true);
-    const at = new Date().toISOString();
+    const at = new Date();
     const distance = starting && place ? await new Promise<number | null>((done) => { if (!navigator.geolocation) return done(null); setTimeout(() => done(null), 9000); navigator.geolocation.getCurrentPosition((g) => done(metresBetween({ lat: g.coords.latitude, lng: g.coords.longitude }, place)), () => done(null), { enableHighAccuracy: true, timeout: 8000, maximumAge: 60_000 }); }) : null;
-    await queueAction(person, starting ? "Started shift" : "Finished shift", starting ? "shift.start" : "shift.finish", { id: shift.id, at, ...(starting && { distance }) });
+    await queueAction(person, starting ? "Started shift" : "Finished shift", starting ? "shift.start" : "shift.finish", { id: shift.id, at: at.toISOString(), ...(starting && { distance }) });
+    if (!starting) try { localStorage.setItem(store, "null"); } catch { /* storage unavailable */ }
     const r = say(await flush(person), shift.id);
+    if (starting && alone && r.state !== "refused") {
+      // Queued behind the start, so the two always arrive in order, signal or not.
+      const id = crypto.randomUUID(), interval = Number(every), title = `Working alone at ${shift.site}`;
+      try { localStorage.setItem(store, JSON.stringify({ id, title, interval, dueAt: new Date(at.getTime() + interval * 60_000).toISOString() })); } catch { /* storage unavailable */ }
+      await queueAction(person, "Started lone working", "record.create", { id, type: "lone_worker_check", title, siteId: shift.siteId, checkInMinutes: interval, occurredAt: at.toISOString() });
+      const checks = say(await flush(person), id);
+      window.dispatchEvent(new Event("vardren-outbox"));
+      if (checks.state === "refused") { setBusy(false); setNote({ text: `Your shift has started, but check-ins have not: ${checks.why} Start them below.`, bad: true }); return router.refresh(); }
+    }
     setBusy(false);
     if (r.state === "sent") return router.refresh();
     setNote({ text: r.state === "kept" ? `Time saved on this phone. ${r.why}` : r.why, bad: r.state === "refused" });
     if (r.state === "refused") for (const e of await waiting(person)) if (e.problem && e.action?.input.id === shift.id) await discard(e.key!);
   }
   const off = busy || note?.bad === false;
-  return <>{quiet ? <button className="btn quiet" disabled={off} onClick={go}>Finish shift</button> : <Slide key={shift.status} label={starting ? "Slide to start shift" : "Slide to finish shift"} disabled={off} onDone={go} />}{starting && place && <p className="small">Your distance from the site is recorded when you start. Your location is not.</p>}{note && <p className="strong" role="status">{note.text}</p>}</>;
+  const choice = starting && !quiet && (lone ? <p className="small strong">Lone-working site: check-ins every {spanText(lone * 60_000)} start with your shift.</p>
+    : <div className="alone"><label className="check"><input type="checkbox" checked={alone} onChange={(e) => setAlone(e.target.checked)} /><span>I am working alone</span></label>{alone && <select className="input" aria-label="Check in every" value={every} onChange={(e) => setEvery(e.target.value)}><option value="15">Check in every 15 minutes</option><option value="30">Check in every 30 minutes</option><option value="60">Check in every hour</option><option value="120">Check in every 2 hours</option></select>}</div>);
+  return <>{choice}{quiet ? <button className="btn quiet" disabled={off} onClick={go}>Finish shift and stop check-ins</button> : <Slide key={shift.status} label={starting ? (alone ? "Slide to start shift and check-ins" : "Slide to start shift") : "Slide to finish shift"} disabled={off} onDone={go} />}{starting && place && <p className="small">Your distance from the site is recorded when you start. Your location is not.</p>}{note && <p className="strong" role="status">{note.text}</p>}</>;
 }
 
 type Point = { id: string; name: string; site: string; needsCode: boolean; questions: string[]; lastAt: string | null; lastBy: string | null };
