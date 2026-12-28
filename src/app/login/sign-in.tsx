@@ -28,10 +28,8 @@ export function SignIn({ googleClientId, dev, platform, changed, next, fixedOrg 
   async function attempt(work: () => Promise<void>) { setBusy(true); setSaid(null); try { await work(); } finally { setBusy(false); } }
   const run = (work: (f: FormData) => Promise<void>) => (e: FormEvent<HTMLFormElement>) => { e.preventDefault(); const f = new FormData(e.currentTarget); void attempt(() => work(f)); };
   const details = run(async (f) => { const email = String(f.get("email")).trim(); take(await post<Answer>("/api/session", dev ? { dev: { org: where, email } } : { org: where, email, password: String(f.get("password")) })); });
-  const google = (credential: string) => attempt(async () => {
-    if (where === "") { document.getElementById("org")?.focus(); setSaid({ text: "Enter your organisation code first, then choose Google again." }); return; }
-    take(await post<Answer>("/api/session/google", { org: where, credential }));
-  });
+  /** Only Vardren staff, on the platform console, sign in with Google. Companies use their organisation code, email and password. */
+  const google = (credential: string) => attempt(async () => take(await post<Answer>("/api/session/google", { org: null, credential })));
   const code = run(async (f) => { if (step.is === "code" || step.is === "enrol") take(await post<Answer>("/api/session/code", { token: step.token, code: String(f.get("code")) })); });
   const forgot = run(async (f) => { const r = await post("/api/session/reset", { org: where, email: String(f.get("email")).trim() }); setSaid(r.ok ? { text: "If that account exists, a link to choose a new password is on its way. It works for one hour.", good: true } : { text: r.error }); if (r.ok) setStep({ is: "details" }); });
 
@@ -48,7 +46,7 @@ export function SignIn({ googleClientId, dev, platform, changed, next, fixedOrg 
   if (step.is === "forgot") return <form className="form" onSubmit={forgot}><div><h1>Choose a new password</h1><p className="muted">We will email you a link.</p></div>{organisation}<div className="field"><label htmlFor="email">Work email</label><input id="email" name="email" type="email" className="input" autoComplete="username" required /></div>{message}<button className="btn" disabled={busy}>{busy ? "Sending…" : "Email me a link"}</button>{back("Back to sign in")}</form>;
   return <form className="form" onSubmit={details}><div><h1>{platform ? "Platform console" : "Sign in to Vardren"}</h1><p className="muted">{platform ? "For Vardren staff." : "Use the account your company set up for you."}</p></div>{dev && <p className="note">Development sign-in: no password is checked.</p>}
     {organisation}
-    {!dev && googleClientId && <GoogleButton clientId={googleClientId} onCredential={google} />}
+    {platform && !dev && googleClientId && <><GoogleButton clientId={googleClientId} onCredential={google} /><p className="or">or with a password</p></>}
     <div className="field"><label htmlFor="email">Work email</label><input id="email" name="email" type="email" className="input" autoComplete="username" required /></div>
     {!dev && <div className="field"><span className="over"><label htmlFor="password">Password</label><button type="button" className="link" onClick={() => { setSaid(null); setStep({ is: "forgot" }); }}>Forgotten it?</button></span><span className="secret"><input id="password" name="password" type={shown ? "text" : "password"} className="input" autoComplete="current-password" autoCapitalize="none" spellCheck={false} required /><button type="button" onClick={() => setShown(!shown)} aria-label={shown ? "Hide password" : "Show password"}>{shown ? "Hide" : "Show"}</button></span></div>}
     {message}<button className="btn" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button></form>;
