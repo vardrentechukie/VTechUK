@@ -5,5 +5,5 @@ const tabs = [["/field", "Today", House], ["/field/patrol", "Patrols", Route], [
 // Plain links: a full page load is what the service worker can answer without signal.
 export function FieldTabs() {
   const path = usePathname();
-  return <nav className="tabs" aria-label="Main">{tabs.map(([href, label, Icon]) => <a key={href} href={href} aria-current={path === href || (href !== "/field" && path.startsWith(href)) ? "page" : undefined}><span className="icon"><Icon aria-hidden /></span>{label}</a>)}</nav>;
+  return <nav className="tabs" aria-label="Main">{tabs.map(([href, label, Icon]) => <a key={href} href={href} aria-current={path === href || (href !== "/field" && path.startsWith(href)) ? "page" : undefined}><span className="icon"><Icon aria-hidden /></span><span className="tablabel">{label}</span></a>)}</nav>;
 }

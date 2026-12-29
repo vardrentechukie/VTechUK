@@ -52,19 +52,17 @@ await step("a refused entry is kept on the phone with the reason", async () => {
 });
 await step("signing out removes the saved pages", async () => { await m.p.goto("/field/me"); await m.p.click("text=Sign out"); await m.p.waitForURL("**/login"); await m.p.waitForTimeout(500); assert.deepEqual(await m.p.evaluate(async () => (await caches.keys()).filter((k) => k.includes("pages"))), []); });
 await step("messages appear for the other person without reloading", async () => { const a = await signIn("ewa@harbour.example", phone); await a.p.goto("/field/messages"); await a.p.click("text=Eastgate Dock"); await dean.p.goto("/office/messages"); await dean.p.click("nav >> text=Eastgate Dock"); await a.p.waitForSelector("[role=log]"); await dean.p.waitForSelector("[role=log]"); await dean.p.waitForTimeout(1500); await a.p.fill("textarea", "Fence walk done"); await a.p.click("text=Send"); await dean.p.waitForSelector("text=Fence walk done", { timeout: 8000 }); });
-if (process.env.GOOGLE_CLIENT_ID) await step("Google sign-in: only people already invited, and only into their own organisation", async () => {
+if (process.env.GOOGLE_CLIENT_ID) await step("Google sign-in is for the platform console only: companies use their code, email and password", async () => {
   // Google's button is replaced by one that answers at once, and the server is started with GOOGLE_STAND_IN=1.
-  const enter = async (email, org = "harbour") => {
+  const enter = async (email, path) => {
     const c = await browser.newContext({ viewport: phone, baseURL: base }), p = await c.newPage();
     await p.route("https://accounts.google.com/gsi/client", (r) => r.fulfill({ contentType: "text/javascript", body: `window.google={accounts:{id:{initialize(o){this.cb=o.callback},renderButton(at){const b=document.createElement("button");b.type="button";b.textContent="Google stand-in";b.onclick=()=>this.cb({credential:${JSON.stringify(JSON.stringify({ sub: `g-${email}`, email, email_verified: true, hd: "example", iss: "", aud: "", exp: 0, iat: 0 }))}});at.append(b)}}}}` }));
-    await p.goto("/login"); if (org) await p.fill("#org", org); await p.click("text=Google stand-in"); return { c, p };
+    await p.goto(path); return { c, p };
   };
-  const none = await enter("ewa@harbour.example", ""); await none.p.waitForSelector("text=Enter your organisation code first"); await none.c.close();
-  const stranger = await enter("stranger@gmail.example"); await stranger.p.waitForSelector(".note.bad"); assert.match(stranger.p.url(), /login/); await stranger.c.close();
-  const wrong = await enter("ewa@harbour.example", "northfield"); await wrong.p.waitForSelector(".note.bad"); assert.match(wrong.p.url(), /login/); await wrong.c.close();
-  const direct = async (x) => (await fetch(`${base}/api/session/google`, { method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ org: "harbour", credential: JSON.stringify({ sub: "x", email: "ewa@harbour.example", email_verified: true, hd: "example", ...x }) }) })).status;
-  assert.deepEqual([await direct({ email_verified: false }), await direct({ hd: undefined }), await direct({ email: "alan@northfield.example" }), await direct({ sub: "" })], [403, 403, 403, 401]);
-  const ewa = await enter("ewa@harbour.example"); await ewa.p.waitForURL(/field/, { timeout: 15000 }); await ewa.p.waitForSelector("text=Hi Ewa"); await ewa.c.close();
+  const company = await enter("ewa@harbour.example", "/login"); await company.p.waitForSelector("#email"); assert.equal(await company.p.locator("text=Google stand-in").count(), 0); await company.c.close();
+  const direct = async (org) => (await fetch(`${base}/api/session/google`, { method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ org, credential: JSON.stringify({ sub: "x", email: "ewa@harbour.example", email_verified: true, hd: "example" }) }) })).status;
+  assert.equal(await direct("harbour"), 403);
+  const ops = await enter("ops@vardren.example", "/login?platform=1"); await ops.p.click("text=Google stand-in"); await ops.p.waitForFunction(() => !location.pathname.startsWith("/login") || document.body.innerText.match(/authenticator|Enter your code/), null, { timeout: 15000 }); await ops.c.close();
 });
 await step("covering part of a picture: nothing can be marked before it has loaded, and the copy really is black there", async () => {
   const { p, c } = await signIn("priya@harbour.example", { width: 1360, height: 900 }), inc = (await n("select id from records where title like 'Refrigerated%'")).id;
@@ -152,9 +150,10 @@ if (process.env.SURFACE === "all") await step("a new company's administrator sig
   await p.fill("[name=password]", "My-Own-Words-77"); await p.fill("[name=again]", "My-Own-Words-77"); await p.click("text=Save my password"); await p.waitForURL("**/login?changed=1"); await p.waitForSelector("text=Your new password is saved");
   await enter(p, "Granite-Otter-51"); await p.waitForSelector("text=Those details do not match"); await enter(p, "My-Own-Words-77"); await p.waitForURL((u) => u.pathname === "/office"); assert.equal(await p.locator("text=temporary password").count(), 0); await o.reload(); assert.equal(await o.locator("text=First administrator").count(), 0); await oc.close(); await c.close();
 });
-await step("the feed: a tick filters at once, and the search is on every page", async () => {
+await step("desktop home is a dashboard; on All records a tick filters at once, and the search is on every page", async () => {
   const { p, c } = await signIn("ruth@harbour.example", { width: 1360, height: 900 });
-  await p.goto("/office"); await p.waitForTimeout(400); const all = await p.locator(".card").count(); await p.click("text=Serious or critical"); await p.waitForURL("**serious=1**"); await p.waitForFunction((n) => document.querySelectorAll(".card").length < n, all); assert.ok(await p.locator(".card").count());
+  await p.goto("/office"); await p.waitForSelector(".deskhome >> text=Needs you"); assert.equal(await p.locator(".page.feed").isVisible(), false);
+  await p.goto("/office/records"); await p.waitForTimeout(400); const all = await p.locator(".card").count(); await p.click("text=Serious or critical"); await p.waitForURL("**serious=1**"); await p.waitForFunction((n) => document.querySelectorAll(".card").length < n, all); assert.ok(await p.locator(".card").count());
   await p.goto("/office/people"); await p.fill(".sub input", "jamal"); await p.keyboard.press("Enter"); await p.waitForURL("**/office/records?q=jamal"); await p.waitForSelector("text=Forced shutter at Unit 12"); await p.click(".rail .more"); await p.click("#more >> text=Payroll"); await p.waitForURL("**/office/payroll"); await c.close();
 });
 await step("a manager reports an incident at a desk with a photo, then corrects it, and both are kept", async () => {

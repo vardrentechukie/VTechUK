@@ -64,7 +64,31 @@ await step("lone worker: late sync is overdue at once, the job alerts, and check
   ok(await marcus.act("record.checkIn", { id: lw })); assert.equal((await one("select status from records where id = $1", [lw])).status, "active");
 });
 await step("an old check-in arriving late never moves the clock back", async () => { const before = (await one("select due_at from records where id = $1", [lw])).due_at; ok(await marcus.act("record.checkIn", { id: lw, at: new Date(Date.now() - 600_000).toISOString() })); assert.equal((await one("select due_at from records where id = $1", [lw])).due_at.getTime(), before.getTime()); });
-await step("a shift cannot be finished while a lone-worker check is running", async () => { const s = (await one("select id from shifts where status = 'on' and person_id = $1", [await who("Marcus Bell")])).id; no(await marcus.act("shift.finish", { id: s }), 409, /lone-worker/); ok(await marcus.act("record.move", { id: lw, to: "resolved" })); ok(await marcus.act("shift.finish", { id: s })); no(await ewa.act("shift.finish", { id: s }), 403); });
+await step("finishing a shift closes the officer's lone-worker check, and an overdue one tells the control room they are safe", async () => {
+  const s = (await one("select id from shifts where status = 'on' and person_id = $1", [await who("Marcus Bell")])).id;
+  await db.query("update records set status = 'overdue', due_at = now() - interval '3 minutes' where id = $1", [lw]);
+  const dean0 = (await one("select count(*)::int as n from notifications where person_id = $1 and title like '%finished their shift and is safe%'", [await who("Dean Whitlock")])).n;
+  no(await ewa.act("shift.finish", { id: s }), 403); ok(await marcus.act("shift.finish", { id: s }));
+  assert.equal((await one("select status from records where id = $1", [lw])).status, "resolved");
+  assert.equal((await one("select reason from record_versions where record_id = $1 order by version desc limit 1", [lw])).reason, "Closed when they finished their shift");
+  assert.equal((await one("select count(*)::int as n from notifications where person_id = $1 and title like '%finished their shift and is safe%'", [await who("Dean Whitlock")])).n, dean0 + 1);
+});
+await step("a shift still open half an hour after it ends is flagged once, to the officer and their supervisor", async () => {
+  const me = await who("Marcus Bell"), id = (await one("insert into shifts (organisation_id, site_id, person_id, starts_at, ends_at, status, started_at) select organisation_id, $1, $2, now() - interval '9 hours', now() - interval '40 minutes', 'on', now() - interval '9 hours' from people where id = $2 returning id", [dock, me])).id;
+  const job = () => fetch(`${base}/api/jobs/minute`, { method: "POST", headers: { "x-job-secret": process.env.CRON_SECRET } });
+  assert.equal((await job()).status, 200); assert.equal((await job()).status, 200);
+  assert.ok((await one("select overrun_told_at from shifts where id = $1", [id])).overrun_told_at);
+  assert.equal((await one("select count(*)::int as n from audit_events where target_id = $1 and action = 'shift.not_finished'", [id])).n, 1);
+  assert.ok((await one("select count(*)::int as n from notifications where person_id = $1 and urgent and title like 'You are still booked on%'", [me])).n >= 1);
+  ok(await marcus.act("shift.finish", { id })); await db.query("delete from shifts where id = $1", [id]);
+});
+await step("a lone-working site's interval is saved with the site", async () => {
+  const site = await one("select name, address, licence_type, induction_required, radius_metres, latitude, longitude from sites where id = $1", [dock]);
+  const base = { id: dock, name: site.name, address: site.address, licenceType: site.licence_type, inductionRequired: site.induction_required, radiusMetres: site.radius_metres, place: site.latitude == null ? "" : `${site.latitude}, ${site.longitude}` };
+  no(await ruth.act("site.save", { ...base, loneMinutes: 2 }), 400); ok(await ruth.act("site.save", { ...base, loneMinutes: "30" }));
+  assert.equal((await one("select lone_minutes from sites where id = $1", [dock])).lone_minutes, 30);
+  ok(await ruth.act("site.save", { ...base, loneMinutes: "" })); assert.equal((await one("select lone_minutes from sites where id = $1", [dock])).lone_minutes, null);
+});
 await step("assistance requests reach the control room and only a controller or the officer can close them", async () => { const id = randomUUID(); ok(await marcus.act("record.create", { id, type: "assistance_request", siteId: dock, title: "Officer needs assistance" })); no(await priya.act("record.move", { id, to: "resolved" }), 409); ok(await dean.act("record.take", { id })); ok(await dean.act("record.move", { id, to: "resolved", note: "Spoke to him, safe" })); });
 await step("a handover is accepted by the next controller, not the one who wrote it", async () => { const id = (await one("select id from records where type = 'handover'")).id; no(await dean.act("handover.accept", { id }), 403); ok(await farah.act("handover.accept", { id })); });
 await step("patrol codes must match, and are not shown to officers", async () => { const c = await one("select id from items where kind = 'checkpoint' and title = 'North gate'"); no(await marcus.act("patrol.scan", { id: randomUUID(), checkpointId: c.id, code: "nope" }), 409); ok(await marcus.act("patrol.scan", { id: randomUUID(), checkpointId: c.id, code: "ng7" })); assert.ok(!String((await marcus.get("/field/patrol")).data).includes("NG7")); });

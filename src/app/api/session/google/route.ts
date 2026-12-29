@@ -9,5 +9,7 @@ export const POST = route(async (req) => {
   await limit(`session:${callerAddress(req)}`, 60, 300, limitPool());
   const { org, credential } = parse(z.object({ org: z.string().trim().max(60).nullable(), credential: z.string().min(10).max(8000) }), await readJson(req));
   if (!googleOn()) throw new HttpError(409, "Google sign-in is not switched on here yet. Use your password.");
-  return answer(await withGoogle(await organisationForRequest(org), await googlePerson(credential), deviceOf(req)));
+  // Single sign-on is for the platform console only. Company accounts sign in with their organisation code, email and password.
+  if (org !== null || (await organisationForRequest(null)) !== null) throw new HttpError(403, "Sign in with your organisation code, email and password.");
+  return answer(await withGoogle(null, await googlePerson(credential), deviceOf(req)));
 }, true);

@@ -10,14 +10,14 @@ import { applyRetention } from "./retention";
 import { sweepExpiries } from "./registers";
 import { sweepLoneWorkers } from "./records";
 import { extendStanding } from "./roster";
-import { sweepMissedShifts } from "./shifts";
+import { sweepMissedShifts, sweepUnfinishedShifts } from "./shifts";
 
 type Work = (db: PoolClient, org: string) => Promise<Record<string, number>>;
 
 export const jobs: Record<string, (org: string) => Promise<Record<string, number>>> = {
   /** Every minute: people's safety first, then sending what that produced. */
   minute: async (org) => {
-    const work: Work = async (db) => ({ ...(await sweepLoneWorkers(db, org)), missedShifts: await sweepMissedShifts(db, org), incidentRules: await sweepIncidentRules(db, org) });
+    const work: Work = async (db) => ({ ...(await sweepLoneWorkers(db, org)), missedShifts: await sweepMissedShifts(db, org), unfinishedShifts: await sweepUnfinishedShifts(db, org), incidentRules: await sweepIncidentRules(db, org) });
     return { ...(await withTenant(org, (db) => work(db, org))), ...(await sendOutbox(org)) };
   },
   /** Every night: stored evidence against its fingerprints. */

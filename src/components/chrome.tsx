@@ -1,5 +1,5 @@
 "use client";
-import { BarChart3, BookOpen, Building2, CalendarRange, Eye, FileText, Menu, MessageCircle, PoundSterling, Search, Settings, ShieldCheck, Target, Users } from "lucide-react";
+import { BarChart3, BookOpen, Building2, CalendarRange, Eye, FileText, Menu, MessageCircle, PoundSterling, Settings, ShieldCheck, Sparkles, Target, Users } from "lucide-react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useId, type ReactNode } from "react";
 
@@ -40,5 +40,5 @@ export function Tabs({ sections }: { sections: readonly Section[] }) {
 /** Always in the same place. It looks through every record this person may read. */
 export function SearchBox() {
   const q = useSearchParams().get("q") ?? "", here = ["/office/records", "/office"].includes(usePathname()), id = useId();
-  return <form className="find" action="/office/records" role="search"><Search aria-hidden /><label className="sr" htmlFor={id}>Search records</label><input key={here ? q : ""} id={id} type="search" name="q" defaultValue={here ? q : ""} placeholder="Search people, sites, words or a reference" /><button>Search</button></form>;
+  return <form className="find" action="/office/records" role="search"><Sparkles aria-hidden /><label className="sr" htmlFor={id}>Search records</label><input key={here ? q : ""} id={id} type="search" name="q" defaultValue={here ? q : ""} placeholder="Search people, sites, words or a reference" /><button>Search</button></form>;
 }
