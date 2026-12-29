@@ -5,7 +5,7 @@ import { Jobs } from "@/components/jobs";
 import { Live } from "@/components/live";
 import { Faces, State } from "@/components/ui";
 import { Ring } from "@/components/ring";
-import { CalendarDays, Plus } from "lucide-react";
+import { BadgeAlert, BookOpen, CalendarDays, NotebookPen, ScrollText } from "lucide-react";
 import { weekStart } from "@/components/week-board";
 import { myIncidentActions } from "@/server/incidents";
 import { inTenant } from "@/server/action";
@@ -52,7 +52,7 @@ export default async function FieldHome() {
     {check && shift?.status === "on" && <BookOn person={p.id} shift={{ id: shift.id, status: shift.status, siteId: shift.site_id, site: shift.site_name }} quiet />}
     {asked.length > 0 && <section className="panel flush"><h2>Asked of you</h2><ul className="list">{asked.map((a) => <li key={a.id}><span><strong>{a.title}</strong>{a.detail && <span className="small pre" style={{ display: "block" }}>{a.detail}</span>}<span className={`small ${a.due_on && a.due_on < today ? "wrong" : "muted"}`} style={{ display: "block" }}>{a.due_on ? `By ${dateText(a.due_on)}. ` : ""}About {a.reference}</span></span><ActButton target={{ action: "incident.action_end" }} input={{ id: a.id, to: "done" }} label="Done" tone="quiet small" ask={{ name: "note", label: "Anything to add?", optional: true }} /></li>)}</ul></section>}
     {sent.length > 0 && <section className="panel flush"><h2>Sent back to you</h2><ul className="list">{sent.map((r) => <li key={r.id}><a href={`/field/records/${r.id}`}>{r.title}</a><State is={r.status} /></li>)}</ul></section>}
-    <nav className="items" aria-label="Write something">{([["/field/report/incident", "Report an incident", "Theft, damage, injury, anything that happened"], ["/field/report/notebook_entry", "Notebook", "What you saw and did"], ["/field/report/occurrence", "Occurrence book", "Routine events on site"], ["/field/report/statement", "Statement", "A witness account, signed"]] as const).map(([href, title, hint]) => <a key={href} className="item" href={href}><span><span className="serif">{title}</span><span className="small muted">{hint}</span></span><span className="plus" aria-hidden><Plus /></span></a>)}</nav>
+    <section aria-labelledby="write"><h2 id="write" className="section-title">Write something</h2><nav className="quick" aria-label="Write something">{([["/field/report/incident", "Report an incident", BadgeAlert, "q-yellow"], ["/field/report/notebook_entry", "Notebook", NotebookPen, "q-lavender"], ["/field/report/occurrence", "Occurrence book", BookOpen, "q-peach"], ["/field/report/statement", "Statement", ScrollText, "q-mint"]] as const).map(([href, title, Icon, tone]) => <a key={href} className={`quicktile ${tone}`} href={href}><span className="quickicon"><Icon aria-hidden /></span><span>{title}</span></a>)}</nav></section>
     {tasks.length > 0 && <section className="panel flush"><h2>Your tasks</h2><ul className="list">{tasks.map((t) => <li key={t.id}><span>{t.title}{t.data.detail && <span className="muted small" style={{ display: "block" }}>{t.data.detail}</span>}</span><DoneTask id={t.id} /></li>)}</ul></section>}
     {briefings.length > 0 && <section className="panel stack"><h2>Briefings</h2>{briefings.map((b) => <details key={b.id} open={!read.has(b.id)}><summary>{b.title}</summary><div className="stack" style={{ gap: 10 }}><p className="pre">{b.data.detail}</p>{read.has(b.id) ? <p className="small muted">You have read this.</p> : <div><ReadBriefing person={p.id} id={b.id} title={b.title} /></div>}</div></details>)}</section>}
     </div>

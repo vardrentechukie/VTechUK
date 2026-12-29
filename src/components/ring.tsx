@@ -16,6 +16,6 @@ export function Ring({ label, sub, big, from, to, mode }: { label: string; sub: 
   const r = 46, c = 2 * Math.PI * r, angle = share * 2 * Math.PI - Math.PI / 2;
   return <div className={`ring ${late ? "late" : ""}`} role={mode === "still" ? undefined : "timer"} aria-label={`${label}: ${shown}. ${sub}`}>
     <svg viewBox="0 0 100 100" aria-hidden><circle className="ring-track" cx="50" cy="50" r={r} /><circle className="ring-arc" cx="50" cy="50" r={r} strokeDasharray={`${share * c} ${c}`} transform="rotate(-90 50 50)" />{share > 0 && <circle className="ring-dot" cx={50 + r * Math.cos(angle)} cy={50 + r * Math.sin(angle)} r="2.2" />}</svg>
-    <div className="ring-in" aria-hidden><span className="ring-label">{label}</span><strong className="ring-big">{shown}</strong><span className="ring-sub">{sub}</span><span className="ring-pager"><i /><i /><i /></span></div>
+    <div className="ring-in" aria-hidden><span className="ring-label">{label}</span><strong className="ring-big">{shown}</strong><span className="ring-sub">{sub}</span><span className="ring-bar"><i style={{ width: `${Math.round(share * 100)}%` }} /></span></div>
   </div>;
 }

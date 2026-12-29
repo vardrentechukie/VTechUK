@@ -150,9 +150,10 @@ if (process.env.SURFACE === "all") await step("a new company's administrator sig
   await p.fill("[name=password]", "My-Own-Words-77"); await p.fill("[name=again]", "My-Own-Words-77"); await p.click("text=Save my password"); await p.waitForURL("**/login?changed=1"); await p.waitForSelector("text=Your new password is saved");
   await enter(p, "Granite-Otter-51"); await p.waitForSelector("text=Those details do not match"); await enter(p, "My-Own-Words-77"); await p.waitForURL((u) => u.pathname === "/office"); assert.equal(await p.locator("text=temporary password").count(), 0); await o.reload(); assert.equal(await o.locator("text=First administrator").count(), 0); await oc.close(); await c.close();
 });
-await step("the feed: a tick filters at once, and the search is on every page", async () => {
+await step("desktop home is a dashboard; on All records a tick filters at once, and the search is on every page", async () => {
   const { p, c } = await signIn("ruth@harbour.example", { width: 1360, height: 900 });
-  await p.goto("/office"); await p.waitForTimeout(400); const all = await p.locator(".card").count(); await p.click("text=Serious or critical"); await p.waitForURL("**serious=1**"); await p.waitForFunction((n) => document.querySelectorAll(".card").length < n, all); assert.ok(await p.locator(".card").count());
+  await p.goto("/office"); await p.waitForSelector(".deskhome >> text=Needs you"); assert.equal(await p.locator(".page.feed").isVisible(), false);
+  await p.goto("/office/records"); await p.waitForTimeout(400); const all = await p.locator(".card").count(); await p.click("text=Serious or critical"); await p.waitForURL("**serious=1**"); await p.waitForFunction((n) => document.querySelectorAll(".card").length < n, all); assert.ok(await p.locator(".card").count());
   await p.goto("/office/people"); await p.fill(".sub input", "jamal"); await p.keyboard.press("Enter"); await p.waitForURL("**/office/records?q=jamal"); await p.waitForSelector("text=Forced shutter at Unit 12"); await p.click(".rail .more"); await p.click("#more >> text=Payroll"); await p.waitForURL("**/office/payroll"); await c.close();
 });
 await step("a manager reports an incident at a desk with a photo, then corrects it, and both are kept", async () => {
