@@ -1,7 +1,12 @@
 import type { Metadata, Viewport } from "next";
-import "@fontsource-variable/instrument-sans/wght.css";
-import "@fontsource-variable/source-serif-4/opsz.css";
-import "@fontsource-variable/source-serif-4/opsz-italic.css";
+import "@fontsource/poppins/latin-400.css";
+import "@fontsource/poppins/latin-400-italic.css";
+import "@fontsource/poppins/latin-500.css";
+import "@fontsource/poppins/latin-500-italic.css";
+import "@fontsource/poppins/latin-600.css";
+import "@fontsource/poppins/latin-600-italic.css";
+import "@fontsource/poppins/latin-700.css";
+import "@fontsource/poppins/latin-700-italic.css";
 import "@fontsource-variable/geist-mono";
 import "../styles/tokens.css";
 import "./globals.css";
