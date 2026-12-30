@@ -167,6 +167,8 @@ const checkIn = action(z.object({ id: z.uuid(), at: z.iso.datetime().optional() 
   if (r.author_id !== p.id) await db.query("insert into responses (organisation_id, record_id, person_id, action) values ($1, $2, $3, 'Spoke to them, they are safe')", [p.organisationId, id, p.id]);
   await saveVersion(db, p.organisationId, p.id, id, r.author_id === p.id ? "Checked in" : "Checked in by the control room");
   await audit("lone_worker.checked_in", { type: "record", id }, { at: said, wasOverdue: r.status === "overdue" });
+  // Everyone who was told they were late hears that they are safe, so nobody keeps ringing or drives out.
+  if (r.status === "overdue" && r.author_id === p.id) await notify(db, p.organisationId, (await peopleCovering(db, r.site_id, ["controller", "supervisor"])).filter((x) => x !== p.id), { title: `${r.author_name} has checked in and is safe`, body: `They missed a check-in and checked in at ${timeText(said)}.`, href: `/records/${id}` });
   return { dueAt: due };
 });
 
@@ -174,6 +176,8 @@ const move = action(z.object({ id: z.uuid(), to: z.enum(recordStatuses), note: z
   const r = await loadRecord(db, p, id, true);
   const allowed = movesOn(p, r).some((m) => m.to === to);
   if (!allowed) throw new HttpError(409, r.author_id === p.id && r.status === "pending" ? "Someone else has to review your own record" : "That record cannot move to that state from here");
+  // At a lone-working site, the officer's own check-ins run until they clock out: clocking out closes them.
+  if (to === "resolved" && r.type === "lone_worker_check" && r.author_id === p.id && (await db.query("select 1 from shifts h join sites s on s.id = h.site_id where h.person_id = $1 and h.status = 'on' and s.lone_minutes is not null", [p.id])).rowCount) throw new HttpError(409, "This is a lone-working site, so check-ins run until you clock out.");
   if (to === "locked" && r.type === "incident" && (await db.query("select 1 from incident_cases where record_id = $1 and stage <> 'closed'", [id])).rowCount) throw new HttpError(409, "Its follow-up is still open. Close that first.");
   if (to === "rejected" && note.length < 5) throw new HttpError(400, "Say what needs changing", { issues: [{ path: "note", message: "Say what needs changing" }] });
   await db.query("update records set status = $2, version = version + 1, updated_at = now(), resolved_at = case when $2 = 'resolved' then now() else resolved_at end where id = $1", [id, to]);

@@ -450,3 +450,45 @@ table th { color: var(--mute); font-weight: 500; } .count { background: #0c0c0d;
 /* Fields must read as fields on glass: solid white with a visible edge; grey on white sheets. */
 .input { background: #fff; border-color: #e3e0e8; } .gate .input, dialog .input, .alert .input { background: #f1eff4; border-color: transparent; } .gate .input:focus, dialog .input:focus { background: #fff; border-color: #000; }
 .fig { min-height: 204px; } .find input { background: rgb(255 255 255 / 0.8); }
+
+/* ---- Duty: clock in, check-ins, clock out (December 2026) ----
+   One card, after dedicated lone-worker apps: a countdown ring and one large "I'm safe" button; amber when due, red when missed. */
+.field-page { padding-bottom: 36px; scroll-padding-bottom: 36px; }
+.duty { position: relative; overflow: hidden; display: grid; gap: 16px; padding: 20px; border-radius: 32px; background: var(--hero); border: 1px solid var(--edge); box-shadow: var(--lift); color: #000; }
+.duty.quiet { background: var(--card); }
+.duty-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.duty-chip { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 13px; border-radius: 999px; background: #0c0c0d; color: #fff; font-size: 13.5px; font-weight: 500; } .duty-chip svg { width: 16px; height: 16px; }
+.duty-chip.soft { background: rgb(255 255 255 / 0.7); color: #000; } .duty-chip.warn { background: var(--critical); }
+.duty-chip.on i { width: 8px; height: 8px; border-radius: 99px; background: #3ddc84; box-shadow: 0 0 0 4px rgb(61 220 132 / 0.25); }
+.duty-time { display: grid; gap: 4px; } .duty-time strong { font-size: 54px; line-height: 1; font-weight: 600; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; } .duty-time span { font-size: 15px; color: rgb(0 0 0 / 0.65); }
+.duty-time.range strong { font-size: 44px; display: flex; gap: 8px; align-items: baseline; } .duty-time.range strong span { font-size: 30px; color: rgb(0 0 0 / 0.4); }
+.duty-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 14.5px; color: rgb(0 0 0 / 0.72); margin: 0; } .duty-meta svg { width: 16px; height: 16px; flex: none; }
+.duty-bar { height: 8px; border-radius: 99px; background: rgb(255 255 255 / 0.6); overflow: hidden; } .duty-bar i { display: block; height: 100%; border-radius: inherit; background: #0c0c0d; }
+.duty-small { font-size: 13px; color: rgb(0 0 0 / 0.6); margin: 0; }
+.duty-note, .duty-offline { margin: 0; padding: 10px 14px; border-radius: 16px; background: rgb(255 255 255 / 0.8); font-size: 14px; } .duty-note.bad, .duty-offline { background: #fff3cd; } .duty-offline a { font-weight: 600; color: inherit; }
+.duty-alonebox { display: grid; gap: 12px; padding: 14px; border-radius: 22px; background: rgb(255 255 255 / 0.6); }
+.duty-lonesite { display: flex; gap: 8px; margin: 0; font-size: 14.5px; } .duty-lonesite svg { width: 18px; height: 18px; flex: none; margin-top: 2px; }
+.duty-alone { width: 100%; background: rgb(255 255 255 / 0.7) !important; border-color: transparent !important; gap: 8px; } .duty-alone svg { width: 18px; height: 18px; }
+.duty-start { display: grid; gap: 10px; } .duty-label { font-size: 14px; font-weight: 500; } .duty-start .row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.duty-stop { justify-self: center; background: none; border: 0; font-size: 14.5px; text-decoration: underline; text-underline-offset: 3px; color: inherit; padding: 6px; min-height: 44px; }
+.duty .slide { font-size: 15.5px; white-space: nowrap; text-overflow: ellipsis; }
+.switch { display: flex; align-items: center; gap: 12px; cursor: pointer; font-size: 15.5px; min-height: 36px; } .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch span { flex: none; position: relative; width: 52px; height: 32px; border-radius: 99px; background: rgb(0 0 0 / 0.18); transition: background 0.2s; } .switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 26px; height: 26px; border-radius: 99px; background: #fff; box-shadow: 0 2px 6px rgb(0 0 0 / 0.2); transition: transform 0.2s; }
+.switch input:checked + span { background: #0c0c0d; } .switch input:checked + span::after { transform: translateX(20px); background: var(--vardren-yellow); } .switch input:focus-visible + span { outline: 3px solid #000; outline-offset: 2px; }
+.every { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; } .every button { min-height: 46px; border-radius: 999px; border: 1px solid rgb(0 0 0 / 0.12); background: #fff; color: #000; font: inherit; font-size: 14px; font-weight: 500; } .every button.on { background: #0c0c0d; color: #fff; border-color: #0c0c0d; }
+/* Check-ins running */
+.duty-ring { position: relative; width: min(230px, 70vw); aspect-ratio: 1; justify-self: center; } .duty-ring svg { width: 100%; height: 100%; }
+.duty-ring .track { fill: rgb(255 255 255 / 0.55); stroke: rgb(255 255 255 / 0.7); stroke-width: 9; } .duty-ring .arc { fill: none; stroke: #0c0c0d; stroke-width: 9; stroke-linecap: round; transition: stroke-dasharray 1s linear; }
+.duty-ring > div { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 2px; } .duty-ring strong { font-size: 52px; line-height: 1.05; font-weight: 600; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; } .duty-ring span { font-size: 13.5px; color: rgb(0 0 0 / 0.65); max-width: 150px; justify-self: center; }
+.safe { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 76px; border: 0; border-radius: 999px; background: #0c0c0d; color: #fff; font: inherit; font-size: 21px; font-weight: 600; box-shadow: 0 16px 30px -14px rgb(0 0 0 / 0.55); cursor: pointer; touch-action: manipulation; }
+.safe svg { width: 28px; height: 28px; color: var(--vardren-yellow); } .safe:active { transform: scale(0.98); } .safe:disabled { opacity: 0.7; } .safe:focus-visible { outline: 3px solid #000; outline-offset: 3px; }
+.duty.lone.soon { background: linear-gradient(160deg, #ffd166, #ffb020); } .duty.lone.soon .duty-ring { animation: duty-pulse 1.6s ease-in-out infinite; }
+.duty.lone.late { background: linear-gradient(160deg, #e5484d, #b4232a); color: #fff; } .duty.lone.late :is(.duty-meta, .duty-small, .duty-ring span) { color: rgb(255 255 255 / 0.85); } .duty.lone.late .duty-ring .arc { stroke: #fff; } .duty.lone.late .duty-ring .track { fill: rgb(255 255 255 / 0.12); stroke: rgb(255 255 255 / 0.25); }
+.duty.lone.late .safe { background: #fff; color: #b4232a; animation: duty-pulse 1.2s ease-in-out infinite; } .duty.lone.late .safe svg { color: #b4232a; } .duty.lone.late .duty-chip { background: rgb(0 0 0 / 0.35); } .duty.lone.late .slide { background: rgb(0 0 0 / 0.4); }
+.duty.over { background: linear-gradient(160deg, #ffe1e1, #ffc9c9); }
+@keyframes duty-pulse { 50% { transform: scale(1.025); } }
+@media (prefers-reduced-motion: reduce) { .duty-ring, .safe { animation: none !important; } }
+/* Asking for help: always there, always red, never confused with checking in. */
+.sos { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 72px; padding: 10px 18px 10px 10px; border: 0; border-radius: 999px; background: var(--critical); color: #fff; font: inherit; text-align: left; cursor: pointer; box-shadow: 0 14px 28px -16px rgb(180 35 42 / 0.8); }
+.sos-icon { flex: none; width: 52px; height: 52px; border-radius: 99px; background: rgb(255 255 255 / 0.2); display: grid; place-content: center; } .sos-icon svg { width: 26px; height: 26px; } .sos b { display: block; font-size: 17px; font-weight: 600; } .sos small { display: block; font-size: 13px; opacity: 0.85; } .sos:focus-visible { outline: 3px solid #000; outline-offset: 3px; }
+.weekdays a { flex-direction: column; gap: 0; width: 44px; height: 56px; line-height: 1.1; font-weight: 600; font-size: 15px; background: var(--card); border: 1px solid var(--edge); } .weekdays a small { font-size: 11px; font-weight: 500; opacity: 0.6; } .weekdays a.now small { opacity: 0.8; }

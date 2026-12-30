@@ -62,6 +62,7 @@ await step("lone worker: late sync is overdue at once, the job alerts, and check
   assert.ok((await one("select count(*)::int as n from notifications where person_id = $1 and urgent", [await who("Dean Whitlock")])).n >= 2);
   no(await ewa.act("record.checkIn", { id: lw }), 404);
   ok(await marcus.act("record.checkIn", { id: lw })); assert.equal((await one("select status from records where id = $1", [lw])).status, "active");
+  assert.equal((await one("select count(*)::int as n from notifications where person_id = $1 and title = 'Marcus Bell has checked in and is safe'", [await who("Dean Whitlock")])).n, 1, "the control room hears a late officer is safe");
 });
 await step("an old check-in arriving late never moves the clock back", async () => { const before = (await one("select due_at from records where id = $1", [lw])).due_at; ok(await marcus.act("record.checkIn", { id: lw, at: new Date(Date.now() - 600_000).toISOString() })); assert.equal((await one("select due_at from records where id = $1", [lw])).due_at.getTime(), before.getTime()); });
 await step("finishing a shift closes the officer's lone-worker check, and an overdue one tells the control room they are safe", async () => {
@@ -81,6 +82,15 @@ await step("a shift still open half an hour after it ends is flagged once, to th
   assert.equal((await one("select count(*)::int as n from audit_events where target_id = $1 and action = 'shift.not_finished'", [id])).n, 1);
   assert.ok((await one("select count(*)::int as n from notifications where person_id = $1 and urgent and title like 'You are still booked on%'", [me])).n >= 1);
   ok(await marcus.act("shift.finish", { id })); await db.query("delete from shifts where id = $1", [id]);
+});
+await step("at a lone-working site, the officer cannot stop check-ins while on shift; clocking out does", async () => {
+  const me = await who("Marcus Bell"), check = randomUUID();
+  await db.query("update sites set lone_minutes = 30 where id = $1", [dock]);
+  const id = (await one("insert into shifts (organisation_id, site_id, person_id, starts_at, ends_at, status, started_at) select organisation_id, $1, $2, now() - interval '1 hour', now() + interval '6 hours', 'on', now() - interval '1 hour' from people where id = $2 returning id", [dock, me])).id;
+  ok(await marcus.act("record.create", { id: check, type: "lone_worker_check", siteId: dock, title: "Working alone at the dock", checkInMinutes: 30 }));
+  no(await marcus.act("record.move", { id: check, to: "resolved" }), 409);
+  ok(await marcus.act("shift.finish", { id })); assert.equal((await one("select status from records where id = $1", [check])).status, "resolved");
+  await db.query("update sites set lone_minutes = null where id = $1", [dock]); await db.query("delete from shifts where id = $1", [id]);
 });
 await step("a lone-working site's interval is saved with the site", async () => {
   const site = await one("select name, address, licence_type, induction_required, radius_metres, latitude, longitude from sites where id = $1", [dock]);

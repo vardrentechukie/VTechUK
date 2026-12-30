@@ -1,16 +1,15 @@
 "use client";
+import { Siren } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { discard, flush, queueAction, queueFile, retry, waiting, type Entry } from "@/lib/outbox";
 import { mimeOf } from "@/lib/client";
-import { metresBetween, readTag } from "@/domain/patrol";
+import { readTag } from "@/domain/patrol";
 import { spanText, timeText } from "@/domain/time";
 import { grading, statementDeclaration } from "@/domain/grading";
-import { Countdown } from "./form";
 import { Scanner } from "./scanner";
-import { Slide } from "./slide";
 
-const say = (r: Awaited<ReturnType<typeof flush>>, id: string) => {
+export const say = (r: Awaited<ReturnType<typeof flush>>, id: string) => {
   const own = r.sent.get(id);
   if (own?.ok) return { state: "sent" as const, reference: String(own.data.reference ?? "") };
   if (own) return { state: "refused" as const, why: own.error };
@@ -92,51 +91,6 @@ export function EntryForm({ person, type, sites, hint, critical, files: takesFil
 }
 
 export type Check = { id: string; title: string; dueAt: string; interval: number };
-/** The lone-worker clock. Works without signal, but says plainly that nobody can see it until it has been sent. */
-export function LoneWorker({ person, server, sites, controlPhone, shiftLine, offered }: { /** The shift card is already offering check-ins with the start. */ offered?: boolean; /** The shift this sits inside, shown on the same card. */ shiftLine: { title: string; site: string } | null; person: string; server: Check | null; sites: Site[]; controlPhone: string }) {
-  const store = `vardren.check.${person}`;
-  const [check, setCheck] = useState<Check | null>(server);
-  const [unsent, setUnsent] = useState(false);
-  const [late, setLate] = useState(false);
-  const [soon, setSoon] = useState(false);
-  const [starting, setStarting] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const key = server ? server.id + server.dueAt : "";
-  useEffect(() => {
-    // What is on the phone wins while there are unsent check-ins. Otherwise the server does.
-    const settle = async () => {
-      const left = (await waiting(person).catch(() => [])).filter((e) => e.action && !e.problem && ["record.create", "record.checkIn", "record.move"].includes(e.action.name) && (e.action.name !== "record.create" || e.action.input.type === "lone_worker_check"));
-      setUnsent(left.length > 0);
-      if (left.length) setCheck(JSON.parse(localStorage.getItem(store) ?? "null")); else { localStorage.removeItem(store); setCheck(server); }
-    };
-    void settle();
-    window.addEventListener("vardren-outbox", settle);
-    return () => window.removeEventListener("vardren-outbox", settle);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, store, person]);
-  useEffect(() => { const told = { at: 0 }; const look = () => { const left = check ? Date.parse(check.dueAt) - Date.now() : Infinity; setLate(left < 0); setSoon(left >= 0 && left < 300_000); const mark = left < 0 ? 3 : left < 60_000 ? 2 : left < 300_000 ? 1 : 0; if (mark > told.at) navigator.vibrate?.(mark === 3 ? [600, 200, 600, 200, 600] : [300, 150, 300]); told.at = mark; }; const first = setTimeout(look, 0); const t = setInterval(look, 1000); return () => { clearTimeout(first); clearInterval(t); }; }, [check]);
-  async function change(next: Check | null, label: string, name: string, input: Record<string, unknown>) {
-    setBusy(true);
-    localStorage.setItem(store, JSON.stringify(next)); setCheck(next);
-    await queueAction(person, label, name, input);
-    setUnsent(true);
-    const r = await flush(person);
-    setBusy(false); setStarting(false);
-    if (r.stopped !== "offline" && r.stopped !== "signed-out") location.reload();
-  }
-  const warning = unsent && <p className="strong">No signal: the control room cannot see this yet.{controlPhone && <> Call them on <a href={`tel:${controlPhone}`}>{controlPhone}</a>.</>}</p>;
-  if (check) return <section className={`next lone ${late ? "alarm" : ""}`} aria-label="Lone-worker check">{shiftLine && <div><h2>{shiftLine.title}</h2><p className="small">{shiftLine.site}</p></div>}<div><p className="strong">{late ? "You have missed a check-in" : soon ? "Check in now, it is nearly due" : "Next check-in"}</p><Countdown className="big" to={check.dueAt} /><p className="small" style={{ marginTop: 6 }}>{check.title}. Every {check.interval} minutes.</p></div>{warning}
-    <Slide label="Slide to check in" disabled={busy} onDone={() => { const at = new Date(); void change({ ...check, dueAt: new Date(at.getTime() + check.interval * 60_000).toISOString() }, "I am safe", "record.checkIn", { id: check.id, at: at.toISOString() }); }} />
-    <button className="btn quiet" disabled={busy} onClick={() => change(null, "Finished lone working", "record.move", { id: check.id, to: "resolved" })}>I have finished lone working</button></section>;
-  if (offered) return null;
-  return <section className="panel stack"><div className="row between"><h2>Working alone?</h2>{!starting && <button className="btn small" onClick={() => setStarting(true)}>Start check-ins</button>}</div>{warning}
-    {starting && <form className="form" onSubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget), id = crypto.randomUUID(), at = new Date(), interval = Number(f.get("every")), title = String(f.get("where")); void change({ id, title, interval, dueAt: new Date(at.getTime() + interval * 60_000).toISOString() }, "Started lone working", "record.create", { id, type: "lone_worker_check", title, siteId: String(f.get("site") ?? "") || null, checkInMinutes: interval, occurredAt: at.toISOString() }); }}>
-      <div className="field"><label htmlFor="where">Where will you be?</label><input id="where" name="where" className="input" required minLength={3} maxLength={160} autoComplete="off" /></div>
-      {sites.length > 0 && <div className="field"><label htmlFor="lwsite">Site</label><select id="lwsite" name="site" className="input">{sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>}
-      <div className="field"><label htmlFor="every">Check in every</label><select id="every" name="every" className="input" defaultValue="30"><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="120">2 hours</option></select></div>
-      <button className="btn" disabled={busy}>Start</button></form>}</section>;
-}
-
 /** Asking for help takes two deliberate taps. The location goes with it if the phone has one by then; it never waits for it. */
 export function Assistance({ person, sites, controlPhone }: { person: string; sites: Site[]; controlPhone: string }) {
   const box = useRef<HTMLDialogElement>(null);
@@ -154,49 +108,12 @@ export function Assistance({ person, sites, controlPhone }: { person: string; si
     await queueAction(person, "Assistance request", "record.create", { id, type: "assistance_request", title: "Officer needs assistance", siteId: site || null, body: (place.current ? `Location: ${place.current}` : "Location not available.") + battery.current, discreet, occurredAt: new Date().toISOString() });
     setEnd(say(await flush(person), id)); setBusy(false);
   }
-  return <><button type="button" className="btn danger wide-btn" onClick={show}>I need assistance</button>
+  return <><button type="button" className="sos" onClick={show}><span className="sos-icon"><Siren aria-hidden /></span><span><b>I need assistance</b><small>Tells the control room straight away</small></span></button>
     <dialog ref={box} aria-label="Ask for assistance"><div className="stack">{end ? <><h2>{end.state === "sent" ? "The control room has been told" : "This has NOT been sent"}</h2><p>{end.state === "sent" ? quiet ? "They have been asked not to call or radio you." : "Stay on your radio or phone." : "You have no signal. It will send when you do. Call instead if you can."}</p></> : <><h2>Tell the control room you need help?</h2><p>An alert goes to every controller and supervisor for the site. {seenAt}</p>
       {sites.length > 1 && <div className="field"><label htmlFor="hsite">Site</label><select id="hsite" className="input" value={site} onChange={(e) => setSite(e.target.value)}>{sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>}
       <button className="btn danger" disabled={busy} onClick={() => send(false)}>{busy ? "Sending…" : "Yes, send for help"}</button><button className="btn quiet" disabled={busy} onClick={() => send(true)}>Send quietly: do not call or radio me</button></>}
       <p>In danger now? <a className="strong" href="tel:999">Call 999</a>.{controlPhone && <> Control room: <a className="strong" href={`tel:${controlPhone}`}>{controlPhone}</a>.</>}</p>
       <button className="btn quiet" onClick={() => box.current?.close()}>{end ? "Close" : "Cancel"}</button></div></dialog></>;
-}
-
-/** Book on and off. The time recorded is when it was tapped, even if it sends later. Starting can also start lone-worker check-ins, and finishing closes them. */
-export function BookOn({ person, shift, quiet, place, lone }: { person: string; shift: { id: string; status: string; siteId: string; site: string }; quiet?: boolean; /** The site. The phone works out how far away it is and sends only that. */ place?: { lat: number; lng: number };
-  /** Minutes between check-ins when everyone at this site works alone. */ lone?: number | null }) {
-  const router = useRouter();
-  const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [alone, setAlone] = useState(Boolean(lone));
-  const [every, setEvery] = useState(String(lone ?? 30));
-  const starting = shift.status !== "on";
-  const store = `vardren.check.${person}`;
-  async function go() {
-    setBusy(true);
-    const at = new Date();
-    const distance = starting && place ? await new Promise<number | null>((done) => { if (!navigator.geolocation) return done(null); setTimeout(() => done(null), 9000); navigator.geolocation.getCurrentPosition((g) => done(metresBetween({ lat: g.coords.latitude, lng: g.coords.longitude }, place)), () => done(null), { enableHighAccuracy: true, timeout: 8000, maximumAge: 60_000 }); }) : null;
-    await queueAction(person, starting ? "Started shift" : "Finished shift", starting ? "shift.start" : "shift.finish", { id: shift.id, at: at.toISOString(), ...(starting && { distance }) });
-    if (!starting) try { localStorage.setItem(store, "null"); } catch { /* storage unavailable */ }
-    const r = say(await flush(person), shift.id);
-    if (starting && alone && r.state !== "refused") {
-      // Queued behind the start, so the two always arrive in order, signal or not.
-      const id = crypto.randomUUID(), interval = Number(every), title = `Working alone at ${shift.site}`;
-      try { localStorage.setItem(store, JSON.stringify({ id, title, interval, dueAt: new Date(at.getTime() + interval * 60_000).toISOString() })); } catch { /* storage unavailable */ }
-      await queueAction(person, "Started lone working", "record.create", { id, type: "lone_worker_check", title, siteId: shift.siteId, checkInMinutes: interval, occurredAt: at.toISOString() });
-      const checks = say(await flush(person), id);
-      window.dispatchEvent(new Event("vardren-outbox"));
-      if (checks.state === "refused") { setBusy(false); setNote({ text: `Your shift has started, but check-ins have not: ${checks.why} Start them below.`, bad: true }); return router.refresh(); }
-    }
-    setBusy(false);
-    if (r.state === "sent") return router.refresh();
-    setNote({ text: r.state === "kept" ? `Time saved on this phone. ${r.why}` : r.why, bad: r.state === "refused" });
-    if (r.state === "refused") for (const e of await waiting(person)) if (e.problem && e.action?.input.id === shift.id) await discard(e.key!);
-  }
-  const off = busy || note?.bad === false;
-  const choice = starting && !quiet && (lone ? <p className="small strong">Lone-working site: check-ins every {spanText(lone * 60_000)} start with your shift.</p>
-    : <div className="alone"><label className="check"><input type="checkbox" checked={alone} onChange={(e) => setAlone(e.target.checked)} /><span>I am working alone</span></label>{alone && <select className="input" aria-label="Check in every" value={every} onChange={(e) => setEvery(e.target.value)}><option value="15">Check in every 15 minutes</option><option value="30">Check in every 30 minutes</option><option value="60">Check in every hour</option><option value="120">Check in every 2 hours</option></select>}</div>);
-  return <>{choice}{quiet ? <button className="btn quiet" disabled={off} onClick={go}>Finish shift and stop check-ins</button> : <Slide key={shift.status} label={starting ? (alone ? "Slide to start shift and check-ins" : "Slide to start shift") : "Slide to finish shift"} disabled={off} onDone={go} />}{starting && place && <p className="small">Your distance from the site is recorded when you start. Your location is not.</p>}{note && <p className="strong" role="status">{note.text}</p>}</>;
 }
 
 type Point = { id: string; name: string; site: string; needsCode: boolean; questions: string[]; lastAt: string | null; lastBy: string | null };
