@@ -62,7 +62,7 @@ const create = action(z.object({ id: z.uuid(), stage: z.enum(["applicant", "onbo
   const had = (await db.query("select email from people where id = $1", [i.id])).rows[0];
   if (had) { if (had.email !== i.email) throw new HttpError(409, "That form has already been used for someone else. Start a new one."); return { id: i.id, repeat: true }; }
   if (i.role === "administrator" || i.pay) needRecentSignIn(p);
-  if (i.stage !== "applicant") await underLimit(db, p, "seat");
+  if (i.stage !== "applicant") await underLimit(db, p, "seat", i.role);
   if ((await db.query("select 1 from people where email = $1", [i.email])).rowCount) throw wrong("email", "Someone with that email is already here", 409);
   await checkDetails(db, i, null);
   const sites = await checkSites(db, i);
@@ -138,7 +138,7 @@ const moveStage = action(z.object({ id: z.uuid(), version: z.coerce.number().int
     await db.query("update people set stage = 'left', ends_on = $2, starts_on = case when starts_on > $2::date then null else starts_on end where id = $1", [i.id, last]);
   } else {
     const wasIn = ["onboarding", "active"].includes(x.stage);
-    if (["onboarding", "active"].includes(i.to) && !wasIn) await underLimit(db, p, "seat");
+    if (["onboarding", "active"].includes(i.to) && !wasIn) await underLimit(db, p, "seat", x.role);
     if (i.to === "active" && x.stage === "onboarding") {
       const left = missing((await progressFor(db, p, [i.id])).get(i.id)!.steps).filter((s) => s.rota);
       if (left.length && i.reason.length < 5) throw new HttpError(409, `Not everything is finished: ${left.map((s) => s.label.toLowerCase().replace(/^sia/, "SIA")).join(", ")}. Give a reason to go ahead. The rota will still refuse shifts they may not lawfully work.`, { code: "warnings", issues: [{ path: "reason", message: "Say why they are ready" }] });

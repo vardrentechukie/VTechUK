@@ -1,7 +1,9 @@
 import "server-only";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { amountForMinutes, poundsToPence } from "@/domain/pay-calc";
+import { amountForMinutes, pickRate, poundsToPence, type RateRecord } from "@/domain/pay-calc";
+import { bankHolidays, type Region } from "@/domain/bank-holidays";
+import { premiumMinutes, type PremiumRules } from "@/domain/premiums";
 import { incidentKinds, worth, type IncidentDetails, type IncidentKind } from "@/domain/incident";
 import { typeDef } from "@/domain/record-input";
 import { toCsv } from "@/domain/csv-out";
@@ -121,4 +123,53 @@ export const exportCsv = (p: Principal, what: string, from: string, to: string) 
   } else throw new HttpError(400, "Choose what to export");
   await audit("report.exported", undefined, { what, from, to });
   return csv;
+});
+
+export type Profit = {
+  site: string; siteId: string; client: string; contractId: string; contracted: number; delivered: number; invoiced: number;
+  chargePence: number | null; payPence: number; costPence: number; marginPence: number | null; marginPercent: number | null; unpriced: number;
+};
+/**
+ * Whether each contract makes money: hours delivered at the contract's charge rate, against what those hours cost in pay. Pay is worked out the
+ * way the pay run does it (the person's rate on the day, overtime and night, weekend and bank holiday rates), then the employer costs set in
+ * Settings are added. Shifts are counted once they are finished, whether or not the hours have been approved yet.
+ */
+export const profitability = (p: Principal, from: string, to: string) => inTenant(p, async ({ db }): Promise<{ rows: Profit[]; onCost: number; overlapping: number }> => {
+  need(p, "clients.manage", "clients");
+  need(p, "payroll.manage", "payroll");
+  const [a, b] = span(from, to), onCost = Number(p.settings.onCostPercent ?? 0);
+  const contracts = (await db.query("select i.id, i.site_id, s.name as site, i.data, to_char(i.expires_on, 'YYYY-MM-DD') as ends from items i join sites s on s.id = i.site_id where i.kind = 'contract' and i.status = 'active' and i.site_id = any($1::uuid[]) order by s.name, i.data->>'client'", [p.siteIds])).rows as { id: string; site_id: string; site: string; data: Record<string, string | number>; ends: string | null }[];
+  if (!contracts.length) return { rows: [], onCost, overlapping: 0 };
+  const shifts = (await db.query(`select h.id, h.site_id, h.person_id, h.worked_minutes as minutes, h.overtime, h.starts_at, coalesce(greatest(h.started_at, h.starts_at), h.starts_at) as began, coalesce(h.finished_at, h.ends_at) as ended,
+      exists (select 1 from invoice_shifts x join invoices v on v.id = x.invoice_id where x.shift_id = h.id and v.status in ('draft', 'issued', 'paid')) as invoiced
+    from shifts h where h.status in ('finished', 'approved', 'paid') and h.worked_minutes > 0 and h.site_id = any($1::uuid[]) and h.starts_at >= $2 and h.starts_at < $3`, [[...new Set(contracts.map((c) => c.site_id))], a, b])).rows as { id: string; site_id: string; person_id: string; minutes: number; overtime: boolean; starts_at: Date; began: Date; ended: Date; invoiced: boolean }[];
+  const rates: RateRecord[] = (await db.query("select id, reference, scope, person_id, job_title, hourly_pence, overtime_multiplier, night_multiplier, weekend_multiplier, holiday_multiplier, to_char(starts_on, 'YYYY-MM-DD') as day, active from pay_rates")).rows.map((r) => ({ id: r.id, reference: r.reference, scope: r.scope, employeeId: r.person_id, role: r.job_title, hourly: r.hourly_pence / 100, overtimeMultiplier: r.overtime_multiplier, premiums: { night: r.night_multiplier, weekend: r.weekend_multiplier, holiday: r.holiday_multiplier }, from: r.day, status: r.active ? "active" : "inactive" }));
+  const people = new Map((await db.query("select id, job_title from people")).rows.map((r) => [r.id as string, (r.job_title as string) || null]));
+  const region = (p.settings.region ?? "england-and-wales") as Region, years = [Number(from.slice(0, 4)), Number(to.slice(0, 4))];
+  const rules: PremiumRules = { nightFrom: String(p.settings.nightFrom ?? "23:00"), nightTo: String(p.settings.nightTo ?? "06:00"), holidays: new Set([...years.flatMap((y) => [...bankHolidays(y, region), ...bankHolidays(y + 1, region)]), ...((p.settings.extraHolidays as string[] | undefined) ?? [])]) };
+  const live = (c: (typeof contracts)[number], day: string) => String(c.data.startsOn) <= day && (!c.ends || c.ends >= day);
+  const rows = new Map<string, Profit>();
+  for (const c of contracts) {
+    const first = String(c.data.startsOn) > from ? String(c.data.startsOn) : from, last = c.ends && c.ends < to ? c.ends : to, days = Math.max(0, (Date.parse(last) - Date.parse(first)) / 86_400_000 + 1);
+    if (!days) continue;
+    rows.set(c.id, { site: c.site, siteId: c.site_id, client: String(c.data.client ?? ""), contractId: c.id, contracted: Math.round((Number(c.data.weeklyHours ?? 0) * days * 60) / 7), delivered: 0, invoiced: 0, chargePence: c.data.chargeRate ? 0 : null, payPence: 0, costPence: 0, marginPence: null, marginPercent: null, unpriced: 0 });
+  }
+  let overlapping = 0;
+  for (const h of shifts) {
+    const day = localParts(h.starts_at).date, fits = contracts.filter((c) => c.site_id === h.site_id && live(c, day) && rows.has(c.id));
+    if (fits.length !== 1) { if (fits.length > 1) overlapping += 1; continue; }
+    const r = rows.get(fits[0].id)!, c = fits[0];
+    r.delivered += h.minutes; if (h.invoiced) r.invoiced += h.minutes;
+    if (r.chargePence !== null) r.chargePence += amountForMinutes(h.minutes, poundsToPence(String(c.data.chargeRate), "Charge rate"));
+    const rate = pickRate(rates, { id: h.person_id, jobTitle: people.get(h.person_id) ?? null }, day);
+    if (!rate) { r.unpriced += 1; continue; }
+    let pay = amountForMinutes(h.minutes, rate.ratePence, h.overtime ? rate.overtimePercent ?? 100 : 100);
+    if (!h.overtime) for (const x of premiumMinutes(h.began, h.ended, h.minutes, rate.premiums, rules)) pay += amountForMinutes(x.minutes, rate.ratePence, x.percent) - amountForMinutes(x.minutes, rate.ratePence);
+    r.payPence += pay;
+  }
+  const out = [...rows.values()].filter((r) => r.contracted || r.delivered).map((r) => {
+    const costPence = Math.round(r.payPence * (1 + onCost / 100)), marginPence = r.chargePence === null ? null : r.chargePence - costPence;
+    return { ...r, costPence, marginPence, marginPercent: marginPence === null || !r.chargePence ? null : Math.round((marginPence / r.chargePence) * 1000) / 10 };
+  });
+  return { rows: out, onCost, overlapping };
 });

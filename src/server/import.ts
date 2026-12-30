@@ -28,7 +28,8 @@ const run = action(z.object({ text, makeSites: z.boolean().default(false), invit
   const wrong = found.people.filter((x) => !x.here && x.problems.length), add = found.people.filter((x) => !x.here);
   if (wrong.length) throw new HttpError(400, `Line ${wrong[0].line}: ${wrong[0].problems[0]}. Nobody was added.`);
   if (found.newSites.length && !i.makeSites) throw new HttpError(400, `There is no site called ${found.newSites[0]}. Add it first, or choose to add the missing sites.`);
-  if (found.seats !== null && add.length > found.seats) throw new HttpError(409, `That is ${add.length} people, and your plan has room for ${found.seats}. Nobody was added. Contact Vardren to add more.`);
+  const officers = add.filter((x) => x.row.role === "officer").length;
+  if (found.seats !== null && officers > found.seats) throw new HttpError(409, `That is ${officers} ${officers === 1 ? "officer" : "officers"}, and your plan has room for ${found.seats}. Nobody was added. Contact Vardren to move to a bigger plan.`);
   const room = found.newSites.length ? await seatsLeft(db, p, "site") : null;
   if (room !== null && found.newSites.length > room) throw new HttpError(409, `That needs ${found.newSites.length} more sites, and your plan has room for ${room}. Nobody was added.`);
   for (const name of found.newSites) { const id = (await db.query("insert into sites (organisation_id, name) values ($1, $2) returning id", [p.organisationId, name])).rows[0].id; found.siteIds.set(name.toLowerCase(), id); await audit("site.created", { type: "site", id }, { name, by: "staff import" }); }

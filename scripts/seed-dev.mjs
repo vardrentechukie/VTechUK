@@ -7,7 +7,7 @@ const db = new pg.Client({ connectionString: url.href });
 await db.connect();
 const now = Date.now(), at = (m) => new Date(now + m * 60_000), day = (n) => new Date(now + n * 86_400_000).toISOString().slice(0, 10);
 async function org(slug, name, fill) {
-  const o = (await db.query("insert into organisations (slug, legal_name, settings) values ($1, $2, $3) returning id", [slug, name, { controlPhone: "020 7946 0100", permanentPresence: true }])).rows[0].id;
+  const o = (await db.query("insert into organisations (slug, legal_name, settings, plan, modules) values ($1, $2, $3, 'professional', '{people,compliance,intelligence,evidence,documents,clients,payroll,theo}') returning id", [slug, name, { controlPhone: "020 7946 0100", permanentPresence: true }])).rows[0].id;
   await db.query("select set_config('app.org_id', $1, false)", [o]);
   const site = async (n, a) => (await db.query("insert into sites (organisation_id, name, address) values ($1, $2, $3) returning id", [o, n, a])).rows[0].id;
   const person = async (n, role, sites, title, caps = []) => (await db.query("insert into people (organisation_id, email, display_name, job_title, role, site_ids, capabilities) values ($1, $2, $3, $4, $5, $6, $7) returning id", [o, `${n.split(" ")[0].toLowerCase()}@${slug}.example`, n, title, role, sites, caps])).rows[0].id;

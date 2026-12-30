@@ -519,3 +519,6 @@ table th { color: var(--mute); font-weight: 500; } .count { background: #0c0c0d;
 .companies .list li { gap: 8px; } .companies .co { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; color: inherit; text-decoration: none; min-height: 44px; }
 .companies .co > svg { width: 22px; height: 22px; flex: none; } .companies .co .go { width: 18px; height: 18px; margin-left: auto; opacity: 0.6; }
 .companies .iconbtn { flex: none; width: 40px; height: 40px; border-radius: 99px; border: 0; background: transparent; display: grid; place-content: center; color: inherit; } .companies .iconbtn svg { width: 18px; height: 18px; }
+.stats.profit-figs { grid-template-columns: repeat(3, minmax(0, 1fr)); } .profit-figs .fig { min-height: 150px; } .profit-figs .fig.bad strong, td.loss { color: var(--critical); }
+@media (max-width: 760px) { .stats.profit-figs { grid-template-columns: 1fr; } }
+.profit-figs .fig::before { display: none; } .profit-figs .fig { min-height: 0; padding: 22px 24px; } .profit-figs .fig strong { font-size: 38px; }

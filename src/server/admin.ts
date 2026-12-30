@@ -1,4 +1,5 @@
 import "server-only";
+import { planIds, planOf } from "@/domain/plans";
 import type { Letter } from "@/domain/letter";
 import { createHash, randomInt } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -53,18 +54,20 @@ const clearance = action(z.object({ id: z.uuid(), to: z.enum(["approved", "refus
 });
 /** Seats and sites are limited only if the plan says so. */
 export async function seatsLeft(db: PoolClient, p: Principal, what: "seat" | "site"): Promise<number | null> {
-  const r = (await db.query(what === "seat" ? "select seat_limit as cap, (select count(*)::int from people where active) as n from organisations where id = $1" : "select site_limit as cap, (select count(*)::int from sites where active) as n from organisations where id = $1", [p.organisationId])).rows[0];
+  const r = (await db.query(what === "seat" ? "select seat_limit as cap, (select count(*)::int from people where active and role = 'officer') as n from organisations where id = $1" : "select site_limit as cap, (select count(*)::int from sites where active) as n from organisations where id = $1", [p.organisationId])).rows[0];
   return r.cap === null ? null : Math.max(0, r.cap - r.n);
 }
-export async function underLimit(db: PoolClient, p: Principal, what: "seat" | "site") {
-  const r = (await db.query(what === "seat" ? "select seat_limit as cap, (select count(*)::int from people where active) as n from organisations where id = $1" : "select site_limit as cap, (select count(*)::int from sites where active) as n from organisations where id = $1", [p.organisationId])).rows[0];
-  if (r.cap !== null && r.n >= r.cap) throw new HttpError(409, `Your plan covers ${r.cap} active ${what === "seat" ? (r.cap === 1 ? "person" : "people") : r.cap === 1 ? "site" : "sites"}, and all are in use. Contact Vardren to add more.`);
+/** Plans are priced by active officers, so office staff, supervisors and controllers never count against them. Sites have their own limit. */
+export async function underLimit(db: PoolClient, p: Principal, what: "seat" | "site", role?: string) {
+  if (what === "seat" && role !== "officer") return;
+  const r = (await db.query(what === "seat" ? "select seat_limit as cap, (select count(*)::int from people where active and role = 'officer') as n from organisations where id = $1" : "select site_limit as cap, (select count(*)::int from sites where active) as n from organisations where id = $1", [p.organisationId])).rows[0];
+  if (r.cap !== null && r.n >= r.cap) throw new HttpError(409, `Your plan covers ${r.cap} active ${what === "seat" ? (r.cap === 1 ? "officer" : "officers") : r.cap === 1 ? "site" : "sites"}, and all are in use. Contact Vardren to move to a bigger plan.`);
 }
 const invite = action(z.object({ email, ...personInput }), async ({ p, db, audit }, i) => {
   need(p, "admin.manage");
   if (i.role === "administrator") needRecentSignIn(p);
   inOrder(i);
-  await underLimit(db, p, "seat");
+  await underLimit(db, p, "seat", i.role);
   if ((await db.query("select 1 from people where email = $1", [i.email])).rowCount) throw new HttpError(409, "Someone with that email is already here");
   const slots = (await db.query("select count(*)::int as n from sites where id = any($1::uuid[])", [i.siteIds])).rows[0].n;
   if (slots !== new Set(i.siteIds).size) throw new HttpError(400, "Choose sites from the list");
@@ -88,7 +91,7 @@ export const update = action(z.object({ id: z.uuid(), ...personInput, active: z.
   const before = (await db.query("select * from people where id = $1 for update", [i.id])).rows[0];
   if (!before) throw notFoundError("That person");
   if (i.id === p.id && (!i.active || i.role !== "administrator")) throw new HttpError(409, "You cannot remove your own administrator access. Ask another administrator.");
-  if (i.active && !before.active) await underLimit(db, p, "seat");
+  if (i.active && i.role === "officer" && (!before.active || before.role !== "officer")) await underLimit(db, p, "seat", "officer");
   const caps = await askClearance(db, p, i.id, i.displayName, i.capabilities, before.capabilities);
   await db.query("update people set display_name = $2, job_title = $3, role = $4, capabilities = $5, site_ids = $6, active = $7, opted_out_on = $8, employee_no = $9, team = $10, starts_on = $11, ends_on = $12 where id = $1", [i.id, i.displayName, i.jobTitle, i.role, caps, i.siteIds, i.active, i.optedOutOn ?? null, i.employeeNo, i.team, i.startsOn ?? null, i.endsOn ?? null]);
   if (before.active && !i.active) await endAccess(db, p, i.id, i.displayName);
@@ -133,7 +136,7 @@ const revoke = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id 
   await audit("support.revoked", { type: "support", id });
 });
 const settings = action(z.object({ controlPhone: z.string().trim().regex(/^[+0-9 ()-]{0,24}$/, "Enter a phone number"), escalateMinutes: z.coerce.number().int().min(1).max(60).default(10), assistMinutes: z.coerce.number().int().min(1).max(15).default(2), permanentPresence: z.boolean().default(false), maxShiftHours: z.coerce.number().min(4).max(24).default(13), lateMinutes: z.coerce.number().int().min(0).max(60).default(5), licenceCheckDays: z.coerce.number().int().min(1).max(90).default(30),
-  quietHours: z.boolean().default(true), region: z.enum(regions.map(([r]) => r) as [string, ...string[]]).default("england-and-wales"), nightFrom: z.iso.time({ precision: -1 }).default("23:00"), nightTo: z.iso.time({ precision: -1 }).default("06:00"),
+  quietHours: z.boolean().default(true), region: z.enum(regions.map(([r]) => r) as [string, ...string[]]).default("england-and-wales"), nightFrom: z.iso.time({ precision: -1 }).default("23:00"), nightTo: z.iso.time({ precision: -1 }).default("06:00"), onCostPercent: z.coerce.number().min(0, "Enter 0 to 100").max(100, "Enter 0 to 100").default(0),
   extraHolidays: z.string().trim().default("").transform((v, ctx) => { const days = v.split(/[\s,]+/).filter(Boolean); if (days.some((d) => !z.iso.date().safeParse(d).success)) { ctx.addIssue({ code: "custom", message: "Write each date as 2027-06-14" }); return z.NEVER; } return days; }) }), async ({ p, db, audit }, i) => {
   need(p, "admin.manage");
   await db.query("update organisations set settings = settings || $2 where id = $1", [p.organisationId, JSON.stringify(i)]);
@@ -153,7 +156,7 @@ export const outstanding = (p: Principal, id: string) => inTenant(p, async ({ db
 }));
 export const adminActions = { "org.settings": settings, "person.invite": invite, "person.update": update, "person.invite_again": inviteAgain, "person.mfa_reset": resetApp, "clearance.decide": clearance, "messages.retry": retryMessages, "site.save": site, "support.grant": grant, "support.revoke": revoke };
 
-export const planView = (p: Principal) => inTenant(p, async ({ db }) => (await db.query("select plan, seat_limit, site_limit, billing_url, price_note, (select count(*)::int from people where active) as people, (select count(*)::int from sites where active) as sites from organisations where id = $1", [p.organisationId])).rows[0] as { plan: string; seat_limit: number | null; site_limit: number | null; billing_url: string | null; price_note: string; people: number; sites: number });
+export const planView = (p: Principal) => inTenant(p, async ({ db }) => (await db.query("select plan, seat_limit, site_limit, billing_url, price_note, (select count(*)::int from people where active) as people, (select count(*)::int from people where active and role = 'officer') as officers, (select count(*)::int from sites where active) as sites from organisations where id = $1", [p.organisationId])).rows[0] as { officers: number; plan: string; seat_limit: number | null; site_limit: number | null; billing_url: string | null; price_note: string; people: number; sites: number });
 export const supportGrants = (p: Principal) => inTenant(p, async ({ db }) => { need(p, "admin.manage"); return (await db.query("select id, reason, expires_at, redeemed_by, redeemed_at, revoked_at from support_grants order by created_at desc limit 50")).rows as { id: string; reason: string; expires_at: Date; redeemed_by: string | null; redeemed_at: Date | null; revoked_at: Date | null }[]; });
 export const auditTrail = (p: Principal, f: { text?: string }) => inTenant(p, async ({ db }) => {
   need(p, "admin.manage");
@@ -189,7 +192,7 @@ export const platformActions = {
       const half = (await platformPool().query("select id from organisations where slug = $1", [i.slug])).rows[0] as { id: string } | undefined;
       if (half && (await withTenant(half.id, async (db) => (await db.query("select 1 from people limit 1")).rowCount))) throw new HttpError(409, "That organisation code is taken");
       const hash = i.password ? await prepareTemporary(i.password, [i.adminEmail, i.adminName, i.legalName]) : null;
-      const id = half?.id ?? (await platformPool().query("insert into organisations (legal_name, slug) values ($1, $2) returning id", [i.legalName, i.slug])).rows[0].id as string;
+      const id = half?.id ?? (await platformPool().query("insert into organisations (legal_name, slug, plan, seat_limit) values ($1, $2, 'trial', $3) returning id", [i.legalName, i.slug, planOf("trial")!.officers])).rows[0].id as string;
       if (half) await platformPool().query("update organisations set legal_name = $2 where id = $1", [id, i.legalName]);
       await withTenant(id, async (db) => {
         await db.query("update organisations set settings = settings || jsonb_build_object('permanentPresence', $2::boolean) where id = $1", [id, i.permanentPresence]);
@@ -203,10 +206,12 @@ export const platformActions = {
       await platformAudit(a, "organisation.created", id, { slug: i.slug });
       return { id };
     } },
-  "org.update": { schema: z.object({ id: z.uuid(), status: z.enum(["active", "suspended"]), plan: z.enum(["trial", "standard", "enterprise"]), modules: z.array(z.enum(modules.map(([m]) => m) as [string, ...string[]])), seatLimit: cap, siteLimit: cap }),
+  "org.update": { schema: z.object({ id: z.uuid(), status: z.enum(["active", "suspended"]), plan: z.enum(planIds), modules: z.array(z.enum(modules.map(([m]) => m) as [string, ...string[]])), seatLimit: cap, siteLimit: cap }),
     run: async (a: PlatformAdmin, i: { seatLimit: number | null; siteLimit: number | null; id: string; status: string; plan: string; modules: string[] }) => {
       recent(a);
-      const done = await platformPool().query("update organisations set status = $2, plan = $3, modules = $4, seat_limit = $5, site_limit = $6 where id = $1", [i.id, i.status, i.plan, i.modules, i.seatLimit, i.siteLimit]);
+      // An empty officer limit means the plan's own allowance.
+      const seats = i.seatLimit ?? planOf(i.plan)?.officers ?? null;
+      const done = await platformPool().query("update organisations set status = $2, plan = $3, modules = $4, seat_limit = $5, site_limit = $6 where id = $1", [i.id, i.status, i.plan, i.modules, seats, i.siteLimit]);
       if (!done.rowCount) throw notFoundError("That organisation");
       await platformAudit(a, "organisation.changed", i.id, i);
     } },
