@@ -23,7 +23,7 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img className="mark" src={brand.assets.wordmark} alt={brand.name} width={136} />
       <div className="hello-words"><p className="display" aria-hidden>{platform ? <>Run <em>every company</em> from here</> : <>Let&rsquo;s make <em>every shift</em> safer</>}</p><p className="lede">{platform ? "The Vardren platform console." : "No paper. Only proof."}</p></div>
-      <ul className="chips" aria-hidden>{[...chips, ...chips].map(([text, Icon], i) => <li key={i} className={i % 3 === 1 ? "on" : ""}><span className="chipicon"><Icon /></span>{text}</li>)}</ul>
+      <ul className="chips" aria-hidden>{chips.map(([text, Icon], i) => <li key={i} className={i % 3 === 1 ? "on" : ""}><span className="chipicon"><Icon /></span>{text}</li>)}</ul>
     </section>
     <div className="sheet">
       <SignIn dev={devMode()} platform={platform} changed={q.changed === "1"} next={q.next ?? ""} fixedOrg={tenant?.slug ?? null} googleClientId={setting("GOOGLE_CLIENT_ID") ?? ""} />
