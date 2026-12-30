@@ -6,7 +6,7 @@ import { metresBetween } from "@/domain/patrol";
 import { dayText, spanText, timeText } from "@/domain/time";
 import { discard, flush, queueAction, waiting } from "@/lib/outbox";
 import { say, type Check } from "./field";
-import { Slide } from "./slide";
+import { Hold } from "./hold";
 
 type Shift = { id: string; status: string; siteId: string; site: string; startsAt: string; endsAt: string; startedAt: string | null };
 
@@ -113,7 +113,7 @@ export function Duty({ person, shift, near, lone, place, server, controlPhone, s
   const offline = unsent && <p className="duty-offline" role="status">No signal: the control room cannot see this yet.{controlPhone && <> Call <a href={`tel:${controlPhone}`}>{controlPhone}</a> if you need them.</>}</p>;
   const said = note && <p className={`duty-note ${note.bad ? "bad" : ""}`} role="status">{note.text}</p>;
   const shiftLine = shift && <p className="duty-meta"><MapPin aria-hidden />{shift.site}{(on || !near) && <span aria-hidden>·</span>}{on ? <>since {timeText(shift.startedAt ?? shift.startsAt)}, until {timeText(shift.endsAt)}</> : near ? null : <>{dayText(shift.startsAt)} {timeText(shift.startsAt)} to {timeText(shift.endsAt)}</>}</p>;
-  const clockOut = on && <Slide key="out" label="Slide to clock out" disabled={busy} onDone={clock} />;
+  const clockOut = on && <Hold key="out" label={busy ? "Clocking out…" : "Clock out"} hint="Press and hold" tone="dark" disabled={busy} onDone={clock} />;
 
   // 1. Check-ins running: the ring and "I'm safe".
   if (check) {
@@ -145,7 +145,7 @@ export function Duty({ person, shift, near, lone, place, server, controlPhone, s
       <span className="duty-bar"><i style={{ width: `${Math.round(done * 100)}%` }} /></span>
       {shiftLine}{offline}{said}
       {choosing ? <div className="duty-start"><label className="duty-label" htmlFor="lwwhere">Where will you be?</label><input id="lwwhere" className="input" value={where} onChange={(e) => setWhere(e.target.value)} placeholder={shift.site} maxLength={160} />
-          <Every value={every} onChange={setEvery} /><div className="row"><button type="button" className="btn" disabled={busy} onClick={async () => { setBusy(true); report(await startChecks(every, where.trim().length >= 3 ? where.trim() : `Working alone at ${shift.site}`, shift.siteId), "Check-ins saved"); setBusy(false); setChoosing(false); }}>Start check-ins</button><button type="button" className="btn quiet" onClick={() => setChoosing(false)}>Cancel</button></div></div>
+          <select className="input" aria-label="Check in every" value={every} onChange={(e) => setEvery(Number(e.target.value))}>{[15, 30, 60, 120].map((n) => <option key={n} value={n}>{n < 60 ? `Check in every ${n} min` : n === 60 ? "Check in every hour" : "Check in every 2 hours"}</option>)}</select><div className="row"><button type="button" className="btn" disabled={busy} onClick={async () => { setBusy(true); report(await startChecks(every, where.trim().length >= 3 ? where.trim() : `Working alone at ${shift.site}`, shift.siteId), "Check-ins saved"); setBusy(false); setChoosing(false); }}>Start check-ins</button><button type="button" className="btn quiet" onClick={() => setChoosing(false)}>Cancel</button></div></div>
         : <button type="button" className="btn quiet duty-alone" onClick={() => setChoosing(true)}><Timer aria-hidden />I am working alone</button>}
       {clockOut}
     </section>;
@@ -154,16 +154,13 @@ export function Duty({ person, shift, near, lone, place, server, controlPhone, s
   // 3. A shift starting within the hour: clock in, choosing check-ins first.
   if (shift && near) {
     const until = now === null ? null : Date.parse(shift.startsAt) - now;
-    return <section className="duty" aria-label="Your shift">
-      <div className="duty-top"><span className="duty-chip">Next shift</span>{until !== null && <span className="duty-chip soft">{until > 0 ? `Starts in ${spanText(until)}` : "Due to start"}</span>}</div>
-      <div className="duty-time range"><strong>{timeText(shift.startsAt)}<span>–</span>{timeText(shift.endsAt)}</strong></div>
-      {shiftLine}
-      <div className="duty-alonebox">
-        {lone ? <p className="duty-lonesite"><Timer aria-hidden />Lone-working site: check-ins every {lone < 60 ? `${lone} minutes` : spanText(lone * 60_000)} start when you clock in.</p>
-          : <><label className="switch"><input type="checkbox" checked={alone} onChange={(e) => setAlone(e.target.checked)} /><span aria-hidden /><b>I am working alone</b></label>{alone && <Every value={every} onChange={setEvery} />}</>}
-      </div>
+    return <section className="duty clockin" aria-label="Your shift">
+      <div className="clockin-head"><div><p className="duty-meta"><MapPin aria-hidden />{shift.site}</p><strong>{timeText(shift.startsAt)} – {timeText(shift.endsAt)}</strong></div>{until !== null && <span className="duty-chip soft">{until > 0 ? `in ${spanText(until)}` : "Now"}</span>}</div>
       {offline}{said}
-      <Slide key="in" label="Slide to clock in" disabled={busy || note?.bad === false} onDone={clock} />
+      <Hold key="in" round label={busy ? "Clocking in…" : "Clock in"} hint="Press and hold" disabled={busy || note?.bad === false} onDone={clock} />
+      {lone ? <p className="duty-lonesite"><Timer aria-hidden />Lone-working site: check-ins every {lone < 60 ? `${lone} minutes` : spanText(lone * 60_000)} start when you clock in.</p>
+        : <div className="alone-row"><label><input type="checkbox" checked={alone} onChange={(e) => setAlone(e.target.checked)} /><Timer aria-hidden />Working alone</label>
+            <select className="every-pick" aria-label="Check in every" title="Check in every" value={every} disabled={!alone} onChange={(e) => setEvery(Number(e.target.value))}>{[15, 30, 60, 120].map((n) => <option key={n} value={n}>{n < 60 ? `${n} min` : n === 60 ? "1 hour" : "2 hours"}</option>)}</select></div>}
       {place && <p className="duty-small">Your distance from the site is recorded when you clock in. Your location is not.</p>}
     </section>;
   }
@@ -175,12 +172,7 @@ export function Duty({ person, shift, near, lone, place, server, controlPhone, s
     {offline}{said}
     {choosing ? <div className="duty-start"><label className="duty-label" htmlFor="lwwhere">Where will you be?</label><input id="lwwhere" className="input" value={where} onChange={(e) => setWhere(e.target.value)} required minLength={3} maxLength={160} />
         {sites.length > 0 && <select className="input" aria-label="Site" id="lwsite" defaultValue={sites[0].id}>{sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>}
-        <Every value={every} onChange={setEvery} /><div className="row"><button type="button" className="btn" disabled={busy || where.trim().length < 3} onClick={async () => { setBusy(true); const site = (document.getElementById("lwsite") as HTMLSelectElement | null)?.value || null; report(await startChecks(every, where.trim(), site), "Check-ins saved"); setBusy(false); setChoosing(false); }}>Start check-ins</button><button type="button" className="btn quiet" onClick={() => setChoosing(false)}>Cancel</button></div></div>
+        <select className="input" aria-label="Check in every" value={every} onChange={(e) => setEvery(Number(e.target.value))}>{[15, 30, 60, 120].map((n) => <option key={n} value={n}>{n < 60 ? `Check in every ${n} min` : n === 60 ? "Check in every hour" : "Check in every 2 hours"}</option>)}</select><div className="row"><button type="button" className="btn" disabled={busy || where.trim().length < 3} onClick={async () => { setBusy(true); const site = (document.getElementById("lwsite") as HTMLSelectElement | null)?.value || null; report(await startChecks(every, where.trim(), site), "Check-ins saved"); setBusy(false); setChoosing(false); }}>Start check-ins</button><button type="button" className="btn quiet" onClick={() => setChoosing(false)}>Cancel</button></div></div>
       : <button type="button" className="btn quiet duty-alone" onClick={() => setChoosing(true)}><Timer aria-hidden />Working alone? Start check-ins</button>}
   </section>;
-}
-
-/** How often to check in, as four large choices rather than a dropdown. */
-function Every({ value, onChange }: { value: number; onChange: (n: number) => void }) {
-  return <div className="every" role="radiogroup" aria-label="Check in every">{[15, 30, 60, 120].map((n) => <button key={n} type="button" role="radio" aria-checked={value === n} className={value === n ? "on" : ""} onClick={() => onChange(n)}>{n < 60 ? `${n} min` : n === 60 ? "1 hour" : "2 hours"}</button>)}</div>;
 }
