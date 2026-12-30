@@ -522,3 +522,8 @@ table th { color: var(--mute); font-weight: 500; } .count { background: #0c0c0d;
 .stats.profit-figs { grid-template-columns: repeat(3, minmax(0, 1fr)); } .profit-figs .fig { min-height: 150px; } .profit-figs .fig.bad strong, td.loss { color: var(--critical); }
 @media (max-width: 760px) { .stats.profit-figs { grid-template-columns: 1fr; } }
 .profit-figs .fig::before { display: none; } .profit-figs .fig { min-height: 0; padding: 22px 24px; } .profit-figs .fig strong { font-size: 38px; }
+/* The pages grouped under one tab, shown above the page. */
+.work > .pills.parts { margin: 14px clamp(16px, 3vw, 28px) 0; padding: 4px; width: fit-content; max-width: calc(100% - 32px); border-radius: 999px; background: var(--card); border: 1px solid var(--edge); }
+.pills.parts a { min-height: 36px; padding: 0 16px; font-size: 13.5px; } .pills.parts a[aria-current="page"] { background: #0c0c0d; color: #fff; }
+/* Mid-size screens: the main bar needs the room, and Shift handover is also in the More menu. */
+@media (min-width: 1181px) and (max-width: 1380px) { .btn.wideonly { display: none; } }
