@@ -5,8 +5,9 @@ import { post } from "@/lib/client";
 import { RecoveryCodes, SetUp } from "./authenticator";
 import { ActionForm } from "./form";
 import { Panel } from "./ui";
+import { Passkeys } from "./passkeys";
 
-export type SecurityView = { hasPassword: boolean; passwordAt: string; temporary: boolean; appSince: string; codes: number; google: boolean; mayTurnOff: boolean; sessions: { id: string; device: string; method: string; when: string; here: boolean }[] };
+export type SecurityView = { hasPassword: boolean; passwordAt: string; temporary: boolean; appSince: string; codes: number; google: boolean; mayTurnOff: boolean; sessions: { id: string; device: string; method: string; when: string; here: boolean }[]; /** Null where passkeys are not offered. */ passkeys: { id: string; name: string; when: string }[] | null };
 /** Your own sign-in: password, authenticator app, recovery codes and where you are signed in. */
 export function Security({ view: v, platform = false }: { view: SecurityView; platform?: boolean }) {
   const router = useRouter(), send = <T,>(name: string, body: object = {}) => post<T>(`/api/${platform ? "platform" : "act"}/${name}`, body);
@@ -16,6 +17,7 @@ export function Security({ view: v, platform = false }: { view: SecurityView; pl
   const start = () => run<{ token: string; secret: string; address: string }>("me.app.start", {}, (d) => { setCodes(null); setSetup(d); });
   const problem = wrong && <p role="alert" className="wrong">{wrong.text} {wrong.reauth && <a href={`/login?${platform ? "platform=1&" : ""}next=${encodeURIComponent(location.pathname)}`}>Sign in again</a>}</p>;
   return <div className="stack" style={{ maxWidth: 620 }}>
+    {v.passkeys && <Passkeys keys={v.passkeys} />}
     <Panel title="Authenticator app"><div className="stack">
       {codes ? <><RecoveryCodes codes={codes} /><div><button type="button" className="btn" onClick={() => setCodes(null)}>I have saved them</button></div></>
         : setup ? <form className="form" onSubmit={confirm}><SetUp secret={setup.secret} address={setup.address} />{problem}<div className="row"><button className="btn" disabled={busy}>{busy ? "Checking…" : "Turn it on"}</button><button type="button" className="btn quiet" onClick={() => { setSetup(null); setWrong(null); }}>Cancel</button></div></form>

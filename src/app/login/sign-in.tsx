@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState, type FormEvent } from "react";
+import { PasskeySignIn } from "@/components/passkeys";
 import { post, type Reply } from "@/lib/client";
 import { RecoveryCodes, SetUp } from "@/components/authenticator";
 import { GoogleButton } from "./google-button";
@@ -49,5 +50,6 @@ export function SignIn({ googleClientId, dev, platform, changed, next, fixedOrg 
     {platform && !dev && googleClientId && <GoogleButton clientId={googleClientId} onCredential={google} />}
     <div className="field"><label htmlFor="email">Work email</label><input id="email" name="email" type="email" className="input" autoComplete="username" required /></div>
     {!dev && <div className="field"><span className="over"><label htmlFor="password">Password</label><button type="button" className="link" onClick={() => { setSaid(null); setStep({ is: "forgot" }); }}>Forgotten it?</button></span><span className="secret"><input id="password" name="password" type={shown ? "text" : "password"} className="input" autoComplete="current-password" autoCapitalize="none" spellCheck={false} required /><button type="button" onClick={() => setShown(!shown)} aria-label={shown ? "Hide password" : "Show password"}>{shown ? "Hide" : "Show"}</button></span></div>}
-    {message}<button className="btn" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button></form>;
+    {message}<button className="btn" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
+    {!platform && (fixedOrg || where) && <><p className="or"><span>or</span></p><PasskeySignIn org={() => (fixedOrg ? null : where)} next={next} onError={(text) => setSaid(text ? { text } : null)} /></>}</form>;
 }

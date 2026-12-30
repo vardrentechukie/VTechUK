@@ -6,6 +6,8 @@ const csp = ["default-src 'self'", `script-src 'self' 'unsafe-inline'${dev ? " '
 // The sign-in page alone may load Google's button.
 const signIn = csp.replace("script-src 'self'", "script-src 'self' https://accounts.google.com/gsi/client").replace("style-src 'self'", "style-src 'self' https://accounts.google.com/gsi/style").replace("connect-src 'self'", "connect-src 'self' https://accounts.google.com/gsi/") + "; frame-src https://accounts.google.com/gsi/";
 const config: NextConfig = {
+  // Development only: lets company addresses such as harbour.vardren.test or harbour.localhost load the development scripts.
+  allowedDevOrigins: ["*.vardren.test", "*.localhost"],
   output: "standalone", poweredByHeader: false, agentRules: false,
   serverExternalPackages: ["@google-cloud/storage", "web-push", "pg"],
   headers: async () => [

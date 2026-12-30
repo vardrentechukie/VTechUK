@@ -1,5 +1,5 @@
 "use client";
-import { Clock, MapPin, ShieldCheck, Timer } from "lucide-react";
+import { CheckCircle2, Clock, CloudOff, MapPin, ShieldCheck, Timer } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { metresBetween } from "@/domain/patrol";
@@ -8,6 +8,9 @@ import { discard, flush, queueAction, waiting } from "@/lib/outbox";
 import { say, type Check } from "./field";
 import { Hold } from "./hold";
 
+type Slip = { what: string; at: string; sent: boolean; id: string };
+const words: Record<string, string> = { "I am safe": "Checked in", "Clocked in": "Clocked in", "Clocked out": "Clocked out", "Started lone working": "Check-ins started", "Finished lone working": "Check-ins stopped" };
+const seconds = (at: string) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Europe/London" });
 type Shift = { id: string; status: string; siteId: string; site: string; startsAt: string; endsAt: string; startedAt: string | null };
 
 /**
@@ -32,12 +35,19 @@ export function Duty({ person, shift, near, lone, place, server, controlPhone, s
   const [where, setWhere] = useState("");
   const on = shift?.status === "on";
   const key = server ? server.id + server.dueAt : "";
+  // A receipt for the last clock-in, clock-out or check-in, so nobody is left wondering whether it registered. Kept on the phone for 12 hours.
+  const slipKey = `vardren.receipt.${person}`;
+  const [slip, setSlip] = useState<Slip | null>(null);
+  const saveSlip = (x: Slip | null) => { setSlip(x); try { if (x) localStorage.setItem(slipKey, JSON.stringify(x)); else localStorage.removeItem(slipKey); } catch { /* storage unavailable */ } };
+  const storedSlip = (): Slip | null => { try { const x = JSON.parse(localStorage.getItem(slipKey) ?? "null") as Slip | null; return x && Date.now() - Date.parse(x.at) < 12 * 3_600_000 ? x : null; } catch { return null; } };
+  useEffect(() => { const first = setTimeout(() => setSlip(storedSlip()), 0); return () => clearTimeout(first); }, [slipKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // What is on the phone wins while it has unsent check-ins; otherwise the server does.
   useEffect(() => {
     const settle = async () => {
       const left = (await waiting(person).catch(() => [])).filter((e) => e.action && !e.problem && ["record.create", "record.checkIn", "record.move", "shift.finish"].includes(e.action.name) && (e.action.name !== "record.create" || e.action.input.type === "lone_worker_check"));
       setUnsent(left.length > 0);
+      if (!left.length) { const x = storedSlip(); if (x && !x.sent) saveSlip({ ...x, sent: true }); }
       if (left.length) { try { setCheck(JSON.parse(localStorage.getItem(store) ?? "null")); } catch { setCheck(server); } } else { try { localStorage.removeItem(store); } catch { /* none kept */ } setCheck(server); }
     };
     void settle();
@@ -63,11 +73,14 @@ export function Duty({ person, shift, near, lone, place, server, controlPhone, s
   const keep = (next: Check | null) => { try { localStorage.setItem(store, JSON.stringify(next)); } catch { /* storage unavailable: the server still has it */ } setCheck(next); };
   /** Queue, send if possible, and say what happened. Nothing reloads the page. */
   async function send(label: string, name: string, input: Record<string, unknown>, id: string) {
+    const x: Slip = { what: words[label] ?? label, at: new Date().toISOString(), sent: false, id };
+    saveSlip(x);
     await queueAction(person, label, name, input);
     setUnsent(true); window.dispatchEvent(new Event("vardren-outbox"));
     const r = say(await flush(person), id);
     window.dispatchEvent(new Event("vardren-outbox"));
-    if (r.state === "refused") for (const e of await waiting(person)) if (e.problem && e.action?.input.id === id) await discard(e.key!);
+    if (r.state === "refused") { saveSlip(null); for (const e of await waiting(person)) if (e.problem && e.action?.input.id === id) await discard(e.key!); }
+    else if (r.state === "sent") saveSlip({ ...x, sent: true });
     return r;
   }
   const report = (r: ReturnType<typeof say>, done: string) => { setNote(r.state === "sent" ? null : { text: r.state === "kept" ? `${done} on this phone. ${r.why}` : r.why, bad: r.state === "refused" }); if (r.state === "sent") router.refresh(); };
@@ -101,6 +114,7 @@ export function Duty({ person, shift, near, lone, place, server, controlPhone, s
     if (starting && alone && r.state !== "refused") {
       const c = await startChecks(every, `Working alone at ${shift.site}`, shift.siteId, at);
       if (c.state === "refused") { setBusy(false); setNote({ text: `You are clocked in, but check-ins did not start: ${c.why}`, bad: true }); return router.refresh(); }
+      const x = storedSlip(); if (x) saveSlip({ ...x, what: "Clocked in, check-ins started", sent: x.sent && r.state === "sent" });
     }
     report(r, starting ? "Clock-in saved" : "Clock-out saved");
     setBusy(false);
@@ -111,7 +125,8 @@ export function Duty({ person, shift, near, lone, place, server, controlPhone, s
   const mmss = (ms: number) => { const s = Math.floor(Math.abs(ms) / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h ? `${h}:${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}` : `${m}:${String(s % 60).padStart(2, "0")}`; };
   const hm = (ms: number) => { const m = Math.floor(Math.max(0, ms) / 60_000); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`; };
   const offline = unsent && <p className="duty-offline" role="status">No signal: the control room cannot see this yet.{controlPhone && <> Call <a href={`tel:${controlPhone}`}>{controlPhone}</a> if you need them.</>}</p>;
-  const said = note && <p className={`duty-note ${note.bad ? "bad" : ""}`} role="status">{note.text}</p>;
+  const said = <>{note && <p className={`duty-note ${note.bad ? "bad" : ""}`} role="status">{note.text}</p>}
+    {slip && <p className={`receipt ${slip.sent ? "ok" : "wait"}`} role="status">{slip.sent ? <CheckCircle2 aria-hidden /> : <CloudOff aria-hidden />}<span><b>{slip.what} at {seconds(slip.at)}</b>{slip.sent ? "Received by your office" : "Saved on this phone. It sends by itself when you have signal."}</span></p>}</>;
   const shiftLine = shift && <p className="duty-meta"><MapPin aria-hidden />{shift.site}{(on || !near) && <span aria-hidden>·</span>}{on ? <>since {timeText(shift.startedAt ?? shift.startsAt)}, until {timeText(shift.endsAt)}</> : near ? null : <>{dayText(shift.startsAt)} {timeText(shift.startsAt)} to {timeText(shift.endsAt)}</>}</p>;
   const clockOut = on && <Hold key="out" label={busy ? "Clocking out…" : "Clock out"} hint="Press and hold" tone="dark" disabled={busy} onDone={clock} />;
 

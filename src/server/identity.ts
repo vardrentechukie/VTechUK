@@ -11,6 +11,7 @@ import { appPool, withPlatform, withTenant } from "./db";
 import { HttpError } from "./errors";
 import { setting, type GooglePerson } from "./google";
 import { sendLetter } from "./mail";
+import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse, type AuthenticationResponseJSON, type AuthenticatorTransportFuture, type RegistrationResponseJSON } from "@simplewebauthn/server";
 import { fingerprint, hashPassword, hashRecovery, leaked, newRecoveryCodes, newSecret, samePassword, seal, unseal } from "./secrets";
 
 /** Development sign-in exists only outside production builds, and only when switched on. */
@@ -86,7 +87,7 @@ export async function endSession(cookie: string): Promise<void> {
 }
 const endAll = (db: PoolClient, a: Account, except = "00000000-0000-0000-0000-000000000000") => db.query(`delete from ${at(a.realm).sessions} where ${at(a.realm).who} = $1 and id <> $2`, [a.who, except]);
 
-type How = { method: "password" | "google"; device: string; /** A temporary password also ends the sessions it opened. */ until: string | null };
+type How = { method: "password" | "google" | "passkey"; device: string; /** A temporary password also ends the sessions it opened. */ until: string | null };
 export type Outcome = { cookie: string; home: string; recovery?: string[] } | { step: "code"; token: string } | { step: "enrol"; token: string; secret: string; address: string };
 async function open(db: PoolClient, a: Account, how: How, secondFactor: boolean): Promise<{ cookie: string; home: string }> {
   const t = at(a.realm), secret = newSecret();
@@ -326,3 +327,79 @@ async function readDev(cookie: string): Promise<SessionClaims | null> {
   } catch { return null; }
 }
 export const googleOn = () => Boolean(setting("GOOGLE_CLIENT_ID"));
+
+// ---------------------------------------------------------------- Passkeys: Face ID, a fingerprint or a security key. The device proves the person (user verification is
+// required), so a passkey counts as both proofs. A passkey belongs to the address it was made on, and every challenge works once, for five minutes.
+export type Place = { rpID: string; origin: string };
+type Key = { id: string; credential_id: string; public_key: Buffer; counter: string; transports: string[]; person_id: string };
+const challengeIn = (response: { response: { clientDataJSON: string } }) => { try { return String(JSON.parse(Buffer.from(response.response.clientDataJSON, "base64url").toString("utf8")).challenge ?? ""); } catch { return ""; } };
+async function saveChallenge(db: PoolClient, purpose: "add" | "sign_in", challenge: string, who: string | null) {
+  await db.query("delete from passkey_challenges where expires_at < now()");
+  await db.query("insert into passkey_challenges (challenge_hash, person_id, purpose, expires_at) values ($1, $2, $3, now() + interval '5 minutes')", [fingerprint(challenge), who, purpose]);
+}
+const takeChallenge = async (db: PoolClient, purpose: "add" | "sign_in", challenge: string, who: string | null) => Boolean(challenge) && Boolean((await db.query("delete from passkey_challenges where challenge_hash = $1 and purpose = $2 and expires_at > now() and person_id is not distinct from $3 returning 1", [fingerprint(challenge), purpose, who])).rowCount);
+const companyOnly = (me: Me) => { if (me.realm === "platform") throw new HttpError(400, "Passkeys are for company accounts"); };
+
+export const myPasskeys = (me: Me) => me.realm === "platform" ? Promise.resolve([]) : mine(me, async (db, a) => (await db.query("select id, name, created_at, last_used_at from passkeys where person_id = $1 order by created_at", [a.who])).rows as { id: string; name: string; created_at: Date; last_used_at: Date | null }[]);
+export async function passkeyOptions(me: Me, place: Place) {
+  companyOnly(me);
+  return mine(me, async (db, a) => {
+    const have = (await db.query("select credential_id, transports from passkeys where person_id = $1 and rp_id = $2", [a.who, place.rpID])).rows as { credential_id: string; transports: string[] }[];
+    const o = await generateRegistrationOptions({ rpName: "Vardren", rpID: place.rpID, userName: a.email, userDisplayName: a.name, userID: new TextEncoder().encode(a.who), attestationType: "none",
+      excludeCredentials: have.map((c) => ({ id: c.credential_id, transports: c.transports as AuthenticatorTransportFuture[] })), authenticatorSelection: { residentKey: "required", userVerification: "required" } });
+    await saveChallenge(db, "add", o.challenge, a.who);
+    return o;
+  });
+}
+export async function addPasskey(me: Me, place: Place, response: RegistrationResponseJSON, name: string) {
+  companyOnly(me);
+  const challenge = challengeIn(response);
+  if (!(await mine(me, (db, a) => takeChallenge(db, "add", challenge, a.who)))) throw new HttpError(400, "That took too long. Try again.");
+  return mine(me, async (db, a) => {
+    const v = await verifyRegistrationResponse({ response, expectedChallenge: challenge, expectedOrigin: place.origin, expectedRPID: place.rpID, requireUserVerification: true }).catch(() => null);
+    if (!v?.verified || !v.registrationInfo) throw new HttpError(400, "That passkey could not be checked. Try again.");
+    const c = v.registrationInfo.credential;
+    if ((await db.query("select count(*)::int as n from passkeys where person_id = $1", [a.who])).rows[0].n >= 10) throw new HttpError(409, "You already have ten passkeys. Remove one first.");
+    await db.query("insert into passkeys (person_id, credential_id, public_key, counter, transports, name, rp_id) values ($1, $2, $3, $4, $5, $6, $7) on conflict (organisation_id, credential_id) do nothing", [a.who, c.id, Buffer.from(c.publicKey), c.counter, c.transports ?? [], name, place.rpID]);
+    await record(db, a, "passkey.added", { name });
+    await tell(db, a, "A passkey was added to your Vardren account", `“${name}” can now sign in to your account with Face ID, a fingerprint or a screen lock.`, notYou);
+  });
+}
+export async function removePasskey(me: Me, id: string) {
+  companyOnly(me);
+  return mine(me, async (db, a) => {
+    const r = (await db.query("delete from passkeys where id = $1 and person_id = $2 returning name", [id, a.who])).rows[0];
+    if (!r) throw new HttpError(404, "That passkey has already gone");
+    await record(db, a, "passkey.removed", { name: r.name });
+    await tell(db, a, "A passkey was removed from your Vardren account", `“${r.name}” can no longer sign in to your account.`, notYou);
+  });
+}
+const noKey = () => new HttpError(401, "That passkey is not set up for this company. Sign in with your password, then add it under Your sign-in.");
+export async function passkeySignInOptions(org: string | null, place: Place) {
+  const realm = await realmFor(org);
+  if (!realm || realm === "platform") throw new HttpError(400, "Enter your organisation code first");
+  return inRealm(realm, async (db) => {
+    const o = await generateAuthenticationOptions({ rpID: place.rpID, userVerification: "required", allowCredentials: [] });
+    await saveChallenge(db, "sign_in", o.challenge, null);
+    return o;
+  });
+}
+export async function withPasskey(org: string | null, place: Place, response: AuthenticationResponseJSON, device: string): Promise<Outcome> {
+  const realm = await realmFor(org);
+  if (!realm || realm === "platform") throw noKey();
+  // The challenge is spent in its own transaction, so a failed answer cannot leave it usable.
+  const challenge = challengeIn(response);
+  if (!(await inRealm(realm, (db) => takeChallenge(db, "sign_in", challenge, null)))) throw new HttpError(401, "That took too long. Try again.", { code: "start-again" });
+  return inRealm(realm, async (db) => {
+    const k = (await db.query("select id, credential_id, public_key, counter::text, transports, person_id from passkeys where credential_id = $1 and rp_id = $2", [response.id, place.rpID])).rows[0] as Key | undefined;
+    const a = k && (await accountBy(db, realm, { who: k.person_id }));
+    if (!k || !a) throw noKey();
+    // The passkey names whose it is. It must be the same person.
+    if (response.response.userHandle && Buffer.from(response.response.userHandle, "base64url").toString("utf8") !== a.who) throw noKey();
+    const v = await verifyAuthenticationResponse({ response, expectedChallenge: challenge, expectedOrigin: place.origin, expectedRPID: place.rpID, requireUserVerification: true,
+      credential: { id: k.credential_id, publicKey: new Uint8Array(k.public_key), counter: Number(k.counter), transports: k.transports as AuthenticatorTransportFuture[] } }).catch(() => null);
+    if (!v?.verified) throw noKey();
+    await db.query("update passkeys set counter = $2, last_used_at = now() where id = $1", [k.id, v.authenticationInfo.newCounter]);
+    return open(db, a, { method: "passkey", device, until: null }, true);
+  });
+}

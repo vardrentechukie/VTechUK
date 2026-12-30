@@ -92,6 +92,38 @@ await step("at a lone-working site, the officer cannot stop check-ins while on s
   ok(await marcus.act("shift.finish", { id })); assert.equal((await one("select status from records where id = $1", [check])).status, "resolved");
   await db.query("update sites set lone_minutes = null where id = $1", [dock]); await db.query("delete from shifts where id = $1", [id]);
 });
+await step("a clock-in far from a site that asks for checks goes to a supervisor, who accepts it or asks about it; close ones do not", async () => {
+  const me = await who("Marcus Bell"), before = await one("select latitude, longitude, radius_metres, clockin_check from sites where id = $1", [dock]);
+  await db.query("update sites set latitude = 51.5, longitude = -0.1, radius_metres = 200, clockin_check = true where id = $1", [dock]);
+  const shift = async () => (await one("insert into shifts (organisation_id, site_id, person_id, starts_at, ends_at, status) values ($1, $2, $3, now() + interval '10 minutes', now() + interval '6 hours', 'scheduled') returning id", [org, dock, me])).id;
+  const far = await shift();
+  ok(await marcus.act("shift.start", { id: far, distance: 900 }));
+  assert.equal((await one("select start_review from shifts where id = $1", [far])).start_review, "pending");
+  assert.equal((await one("select count(*)::int as n from notifications where person_id = $1 and title = 'Marcus Bell clocked in 900 m from Eastgate Dock'", [await who("Priya Nair")])).n, 1, "the supervisor is asked");
+  assert.match((await priya.get(`/office/shifts/${far}`)).data, /Clock-in location/);
+  no(await marcus.act("shift.reviewStart", { id: far, outcome: "accepted" }), 403);
+  no(await priya.act("shift.reviewStart", { id: far, outcome: "queried" }), 400, /Say what you want to ask/);
+  ok(await priya.act("shift.reviewStart", { id: far, outcome: "queried", note: "You were at the depot, not the dock?" }));
+  assert.equal((await one("select count(*)::int as n from notifications where person_id = $1 and body = 'You were at the depot, not the dock?'", [me])).n, 1, "the officer sees the question");
+  assert.match((await marcus.get("/field/shifts")).data, /Your supervisor asked about your clock-in/);
+  ok(await marcus.act("shift.finish", { id: far }));
+  const near = await shift(); ok(await marcus.act("shift.start", { id: near, distance: 40 })); assert.equal((await one("select start_review from shifts where id = $1", [near])).start_review, null);
+  ok(await marcus.act("shift.finish", { id: near }));
+  await db.query("update sites set latitude = $2, longitude = $3, radius_metres = $4, clockin_check = $5 where id = $1", [dock, before.latitude, before.longitude, before.radius_metres, before.clockin_check]);
+  await db.query("delete from shifts where id = any($1::uuid[])", [[far, near]]);
+});
+await step("passkeys: challenges are made for the company, work once, and a forged answer is refused; adding one needs a real device answer", async () => {
+  const send = async (body) => { const r = await fetch(`${base}/api/session/passkey`, { method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify(body) }); return { status: r.status, data: await r.json().catch(() => null) }; };
+  const o = await send({ stage: "options", org: "harbour" }); assert.equal(o.status, 200); assert.equal(o.data.rpId, new URL(base).hostname); assert.equal(o.data.userVerification, "required");
+  const client = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge: o.data.challenge, origin: base })).toString("base64url");
+  const forged = { id: "AAAA", rawId: "AAAA", type: "public-key", response: { clientDataJSON: client, authenticatorData: "AAAA", signature: "AAAA" }, clientExtensionResults: {} };
+  assert.equal((await send({ stage: "verify", org: "harbour", response: forged })).status, 401);
+  const again = await send({ stage: "verify", org: "harbour", response: forged }); assert.equal(again.status, 401); assert.match(JSON.stringify(again.data), /took too long/);
+  assert.equal((await send({ stage: "options", org: null })).status, 400);
+  const add = ok(await marcus.act("me.passkey.options", {})); assert.equal(add.user.name, "marcus@harbour.example"); assert.equal(add.authenticatorSelection.userVerification, "required");
+  no(await marcus.act("me.passkey.add", { name: "Phone", response: { id: "AAAA", rawId: "AAAA", type: "public-key", response: { clientDataJSON: Buffer.from(JSON.stringify({ type: "webauthn.create", challenge: add.challenge, origin: base })).toString("base64url"), attestationObject: "AAAA" } } }), 400);
+  assert.equal((await one("select count(*)::int as n from passkeys")).n, 0);
+});
 await step("a lone-working site's interval is saved with the site", async () => {
   const site = await one("select name, address, licence_type, induction_required, radius_metres, latitude, longitude from sites where id = $1", [dock]);
   const base = { id: dock, name: site.name, address: site.address, licenceType: site.licence_type, inductionRequired: site.induction_required, radiusMetres: site.radius_metres, place: site.latitude == null ? "" : `${site.latitude}, ${site.longitude}` };

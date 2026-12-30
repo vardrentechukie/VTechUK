@@ -5,7 +5,8 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { platformPool, withTenant } from "./db";
 import { HttpError, notFoundError } from "./errors";
-import { changePassword, clearSecondFactor, confirmApp, endMine, freshCodes, prepareTemporary, removeApp, setTemporaryPassword, startApp, temporaryHours, type Me } from "./identity";
+import { addPasskey, passkeyOptions, removePasskey, changePassword, clearSecondFactor, confirmApp, endMine, freshCodes, prepareTemporary, removeApp, setTemporaryPassword, startApp, temporaryHours, type Me } from "./identity";
+import { passkeyPlace } from "./passkey-place";
 import { dropCookie, needRecentSignIn, type PlatformAdmin, type Principal } from "./principal";
 
 export const meOf = (p: Principal): Me => ({ realm: p.organisationId, who: p.id, session: p.session });
@@ -28,8 +29,14 @@ const both = {
 } as const;
 type Work = (me: Me, i: never) => Promise<unknown>;
 type Own<P> = Record<string, { schema: z.ZodType; run: (p: P, i: unknown) => Promise<unknown> }>;
-const owned = <P extends { authTime: number }>(me: (p: P) => Me): Own<P> => Object.fromEntries(Object.entries(both).map(([name, a]) => [name, { schema: a.schema as z.ZodType, run: async (p: P, i: unknown) => { if (a.recent) needRecentSignIn(p); return (a.run as Work)(me(p), i as never); } }]));
-export const accountActions = owned(meOf);
+const owned = <P extends { authTime: number }>(me: (p: P) => Me, set: Record<string, { schema: z.ZodType; recent: boolean; run: unknown }> = both): Own<P> => Object.fromEntries(Object.entries(set).map(([name, a]) => [name, { schema: a.schema as z.ZodType, run: async (p: P, i: unknown) => { if (a.recent) needRecentSignIn(p); return (a.run as Work)(me(p), i as never); } }]));
+/** Passkeys are for company accounts only. Adding or removing one needs a recent sign-in, like the app. */
+const passkeyActions = {
+  "me.passkey.options": { schema: none, recent: true, run: async (me: Me) => passkeyOptions(me, await passkeyPlace()) },
+  "me.passkey.add": { schema: z.object({ name: z.string().trim().min(1, "Give it a name").max(80), response: z.object({ id: text(1400), rawId: text(1400), type: z.literal("public-key"), response: z.object({ clientDataJSON: text(4000), attestationObject: text(8000) }).passthrough() }).passthrough() }), recent: true, run: async (me: Me, i: { name: string; response: unknown }) => addPasskey(me, await passkeyPlace(), i.response as never, i.name) },
+  "me.passkey.remove": { schema: z.object({ id: z.uuid() }), recent: true, run: (me: Me, i: { id: string }) => removePasskey(me, i.id) },
+} as const;
+export const accountActions = { ...owned(meOf), ...owned(meOf, passkeyActions) };
 export const platformPasswordActions = owned(meOfPlatform);
 
 type First = { id: string; name: string; email: string; due_at: Date | null; over: boolean };

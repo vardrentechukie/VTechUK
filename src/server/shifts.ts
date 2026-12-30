@@ -5,6 +5,7 @@ import { z } from "zod";
 import { addDays, fromLondon, localParts } from "@/domain/time";
 import { createRecord, saveVersion } from "./records";
 import { acceptedTime } from "@/domain/record-input";
+import { distanceText } from "@/domain/patrol";
 import { action, inTenant, writeAudit } from "./action";
 import { checkPeople, type Conflict } from "./eligibility";
 import { HttpError, notFoundError, refuse } from "./errors";
@@ -13,6 +14,7 @@ import { need, type Principal } from "./principal";
 import { rules } from "./roster";
 
 export type ShiftRow = { id: string; site_id: string; site_name: string; person_id: string; person_name: string; starts_at: Date; ends_at: Date; break_minutes: number; overtime: boolean; status: string; started_at: Date | null; finished_at: Date | null; worked_minutes: number | null; /** Metres from the site when they booked on. Null if the phone did not say. */ start_distance: number | null; radius_metres: number;
+  start_review: "pending" | "accepted" | "queried" | null; start_review_note: string | null;
   role: string; instructions: string; version: number; cancel_reason: string; last_change: string; /** Whether the person has confirmed it. */ answer: string | null };
 const select = `select h.*, s.name as site_name, s.radius_metres, p.display_name as person_name, a.status as answer from shifts h join sites s on s.id = h.site_id join people p on p.id = h.person_id left join shift_assignments a on a.shift_id = h.id and a.status in ('assigned', 'accepted')`;
 
@@ -45,6 +47,25 @@ const start = action(timed.extend({ /** Metres from the site, worked out on the 
   await db.query("update shifts set status = 'on', started_at = $2, start_distance = $3 where id = $1", [id, when, distance ?? null]);
   await db.query("update shift_assignments set status = 'accepted', answered_at = now() where shift_id = $1 and status = 'assigned'", [id]);
   await audit("shift.started", { type: "shift", id }, { at: when, ...(distance != null && { metresFromSite: distance }) });
+  // At sites that ask for it, a clock-in outside the site's area, or with no location, goes to a supervisor. The officer is clocked in either way:
+  // a phone that cannot find itself must never cost anyone their hours.
+  const site = (await db.query("select name, radius_metres, clockin_check and latitude is not null and longitude is not null as checks from sites where id = $1", [s.site_id])).rows[0];
+  if (site?.checks && (distance == null || distance > site.radius_metres)) {
+    await db.query("update shifts set start_review = 'pending', start_review_by = null, start_review_at = null, start_review_note = null where id = $1", [id]);
+    await audit("shift.start_flagged", { type: "shift", id }, { metresFromSite: distance ?? null, allowedMetres: site.radius_metres });
+    await notify(db, p.organisationId, (await peopleCovering(db, s.site_id, ["supervisor", "administrator"])).filter((x) => x !== p.id), { title: distance == null ? `${p.name} clocked in at ${site.name} without a location` : `${p.name} clocked in ${distanceText(distance)} from ${site.name}`, body: "Check it and accept it or ask them about it.", href: `/office/shifts/${id}` });
+  }
+});
+/** A supervisor accepts a clock-in that was far from the site, or asks the officer about it. */
+const reviewStart = action(z.object({ id: z.uuid(), outcome: z.enum(["accepted", "queried"]), note: z.string().trim().max(500).default("") }), async ({ p, db, audit }, i) => {
+  need(p, "workforce.manage");
+  const s = await load(db, p, i.id);
+  if (s.person_id === p.id) throw refuse("Someone else has to check your own clock-in");
+  if (!s.start_review) throw new HttpError(409, "That clock-in does not need checking");
+  if (i.outcome === "queried" && i.note.length < 3) throw new HttpError(400, "Say what you want to ask them", { issues: [{ path: "note", message: "Say what you want to ask them" }] });
+  await db.query("update shifts set start_review = $2, start_review_by = $3, start_review_at = now(), start_review_note = $4 where id = $1", [i.id, i.outcome, p.id, i.note]);
+  await audit(i.outcome === "accepted" ? "shift.start_accepted" : "shift.start_queried", { type: "shift", id: i.id }, { note: i.note || undefined });
+  if (i.outcome === "queried") await notify(db, p.organisationId, [s.person_id], { title: `${p.name} has a question about your clock-in`, body: i.note, href: "/field/shifts", urgent: true });
 });
 const finish = action(timed, async ({ p, db, audit }, { id, at }) => {
   const s = await load(db, p, id);
@@ -125,7 +146,7 @@ export const checkpointTags = (p: Principal) => inTenant(p, async ({ db }) => { 
 export const siteLoneMinutes = async (db: PoolClient, siteId: string) => ((await db.query("select lone_minutes from sites where id = $1", [siteId])).rows[0]?.lone_minutes as number | null) ?? null;
 /** Where the officer's phone measures its distance from. */
 export const sitePlace = async (db: PoolClient, siteId: string) => (await db.query("select latitude as lat, longitude as lng from sites where id = $1 and latitude is not null and longitude is not null", [siteId])).rows[0] as { lat: number; lng: number } | undefined;
-export const shiftActions = { "patrol.codes": codes, "shift.start": start, "shift.finish": finish, "shift.approve": approve, "patrol.scan": scan };
+export const shiftActions = { "patrol.codes": codes, "shift.start": start, "shift.finish": finish, "shift.approve": approve, "shift.reviewStart": reviewStart, "patrol.scan": scan };
 
 export type CheckpointRow = { id: string; name: string; site_id: string; site_name: string; needs_code: boolean; questions: string | null; last_at: Date | null; last_by: string | null };
 export const listCheckpoints = (p: Principal) => inTenant(p, async ({ db }) =>
