@@ -17,8 +17,11 @@ export function KeepPlace({ of }: { of: string }) {
     const strip = document.querySelector<HTMLElement>(".pills"), tab = strip?.querySelector<HTMLElement>("[aria-current]");
     if (strip && tab) strip.scrollLeft = tab.offsetLeft - (strip.clientWidth - tab.clientWidth) / 2;
     const keep = () => { try { sessionStorage.setItem(key, String(box.scrollTop)); } catch { /* nothing to keep it in */ } };
-    // iPhones slide the whole screen up for the keyboard and can leave it there afterwards.
-    const settle = () => setTimeout(() => { if (!document.activeElement?.matches("input, textarea, select")) window.scrollTo(0, 0); }, 60);
+    // iPhones slide the whole screen up for the keyboard and can leave it there afterwards. Only where the window itself is not meant to
+    // scroll (the phone layout, where just this part moves): on a desktop the window is the page, and putting it back to the top would
+    // throw people off the form they just saved.
+    const fixed = () => ["auto", "scroll"].includes(getComputedStyle(box).overflowY) && document.documentElement.scrollHeight <= innerHeight + 2;
+    const settle = () => setTimeout(() => { if (fixed() && scrollY > 0 && !document.activeElement?.matches("input, textarea, select")) window.scrollTo(0, 0); }, 60);
     addEventListener("pagehide", keep); document.addEventListener("focusout", settle);
     return () => { keep(); removeEventListener("pagehide", keep); document.removeEventListener("focusout", settle); };
   }, [of, path]);

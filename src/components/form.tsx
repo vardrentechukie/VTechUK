@@ -116,13 +116,15 @@ function ManualForm({ target, fields, extra, submit, go, once, newId, two, child
   const [bad, setBad] = useState<Extract<Reply, { ok: false }> | null>(null);
   const [shown, setShown] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  /** Fields the browser would not send, named beside the button: the browser's own bubble is small and easy to miss. */
+  const [missing, setMissing] = useState<string[]>([]);
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(fields.map((f) => [f.name, typeof f.value === "string" ? f.value : ""])));
   const made = useRef<string | null>(null);
 
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    setBusy(true); setBad(null); setDone(false);
+    setMissing([]); setBusy(true); setBad(null); setDone(false);
     // The same id is used if this is sent again after a dropped connection.
     if (newId) made.current ??= crypto.randomUUID();
     const reply = await post(address(target), { ...collect(form, fields), ...extra, ...(newId ? { id: made.current } : {}) });
@@ -130,15 +132,20 @@ function ManualForm({ target, fields, extra, submit, go, once, newId, two, child
     if (!reply.ok) return setBad(reply);
     made.current = null;
     if (once) setShown(once.from === "link" ? new URL(String(reply.data.link), location.origin).href : String(reply.data[once.from]));
-    form.reset(); setDone(true);
+    // A form for something new is cleared for the next one. A form editing something keeps what was saved, rather than flicking back to
+    // the old values until the page catches up, which made it look as if nothing had saved.
+    const editing = !newId && Boolean(extra && ("id" in extra || "version" in extra)) && fields.some((f) => f.value !== undefined && f.value !== null && f.value !== "" && f.value !== false);
+    if (!editing) form.reset();
+    setDone(true);
     if (go) router.push(go.replace("{id}", String(reply.data.id ?? "")));
     router.refresh();
   }
   const known = new Set(fields.map((f) => f.name));
-  return <form className={`form ${two ? "two" : ""}`} onSubmit={send} onChange={(e) => { const t = e.target as unknown as HTMLInputElement; if (t.name) setValues((v) => ({ ...v, [t.name]: t.value })); setDone(false); }}>
+  return <form className={`form ${two ? "two" : ""}`} onSubmit={send} onChange={(e) => { const t = e.target as unknown as HTMLInputElement; if (t.name) setValues((v) => ({ ...v, [t.name]: t.value })); setDone(false); if (missing.length) setMissing((m) => m.filter((x) => x !== (fields.find((f) => f.name === t.name)?.label ?? t.name))); }}
+    onInvalidCapture={(e) => { const t = e.target as HTMLInputElement, label = fields.find((f) => f.name === t.name)?.label ?? t.name; setDone(false); setMissing((m) => (m.includes(label) ? m : [...m, label])); }}>
     {fields.map((f) => <Field key={f.name} spec={f} values={values} issue={bad?.issues?.find((i) => i.path === f.name || `data.${i.path}` === f.name)?.message} />)}
     {children}
-    <div className="wide row"><button className={`btn ${tone}`} disabled={busy}>{busy ? "Saving…" : submit}</button>{done && !go && !once && <span role="status" className="muted">{saved}</span>}</div>
+    <div className="wide row"><button className={`btn ${tone}`} disabled={busy}>{busy ? "Saving…" : submit}</button>{done && !go && !once && <span role="status" className="muted">{saved}</span>}{missing.length > 0 && <span role="alert" className="wrong">Not saved yet. Fill in {missing.join(", ")} first.</span>}</div>
     {bad && !bad.issues?.some((i) => known.has(i.path) || known.has(`data.${i.path}`)) && <div className="wide"><Problem reply={bad} /></div>}
     {shown && once && <div className="wide"><ShownOnce label={once.label} value={shown} /></div>}
   </form>;
