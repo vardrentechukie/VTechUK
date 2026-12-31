@@ -4,7 +4,8 @@ import { z } from "zod";
 import { cleared, personalGrants, roles } from "@/domain/access";
 import { employmentTypes, missing, nextStages, onboarding, runsOut, splitName, stageOf, stages, type Paper, type Progress, type Stage, type Step } from "@/domain/people";
 import { attendanceIssues, type Attended } from "@/domain/roster";
-import { localParts } from "@/domain/time";
+import { addDays, fromLondon, localParts } from "@/domain/time";
+import { leaveBalance, leaveYear, monthNumber } from "@/domain/leave";
 import { action, inTenant, type Ctx } from "./action";
 import { askClearance, endAccess, queueInvite, underLimit, update } from "./admin";
 import { HttpError, notFoundError } from "./errors";
@@ -218,4 +219,18 @@ export const personChoices = (p: Principal) => inTenant(p, async ({ db }) => {
     courses: (await db.query("select distinct title as v from items where kind = 'training' order by 1 limit 200")).rows.map((r) => r.v as string),
     pay: p.can("payroll.manage") && p.has("payroll"), compliance: p.can("compliance.manage") && p.has("compliance"), organisation: p.organisationSlug,
   };
+});
+
+/**
+ * A person's own holiday this leave year: what they are entitled to, what is booked and approved, and what is left. Zero-hours, casual and
+ * agency workers build it up at 12.07% of the hours they have worked; everyone else from their weekly contract hours.
+ */
+export const myLeave = (p: Principal) => inTenant(p, async ({ db }) => {
+  const x = (await db.query("select contract_hours, employment_type, to_char(starts_on, 'YYYY-MM-DD') as starts_on, to_char(ends_on, 'YYYY-MM-DD') as ends_on from people where id = $1", [p.id])).rows[0];
+  if (!x) return null;
+  const today = localParts(new Date()).date, year = leaveYear(today, monthNumber(p.settings.leaveYearStart ?? "January"));
+  const irregular = ["zero-hours", "casual", "agency"].includes(String(x.employment_type ?? "")) || !Number(x.contract_hours);
+  const worked = irregular ? Number((await db.query("select coalesce(sum(worked_minutes), 0)::int as n from shifts where person_id = $1 and status in ('finished', 'approved', 'paid') and starts_at >= $2 and starts_at < $3", [p.id, fromLondon(year.start, "00:00"), fromLondon(addDays(year.end, 1), "00:00")])).rows[0].n) / 60 : null;
+  const requests = (await db.query("select status, data->>'startDate' as \"startDate\", data->>'endDate' as \"endDate\", coalesce((data->>'hours')::numeric, 0)::float as hours from items where kind = 'leave' and person_id = $1 and data->>'leaveType' = 'Annual leave' and status in ('submitted', 'approved', 'paid')", [p.id])).rows.map((r) => ({ ...r, status: r.status === "paid" ? "approved" : r.status }));
+  return leaveBalance({ year, label: year.label, weeklyHours: Number(x.contract_hours) || 0, employmentStart: x.starts_on, employmentEnd: x.ends_on, irregularHoursWorked: worked, requests });
 });

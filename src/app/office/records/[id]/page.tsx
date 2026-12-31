@@ -1,3 +1,4 @@
+import { SentFormView } from "@/components/sent-form";
 import { isFinal } from "@/domain/lifecycle";
 import { grading } from "@/domain/grading";
 import { detailLines } from "@/domain/incident";
@@ -28,7 +29,8 @@ export default async function RecordPage({ params }: { params: Promise<{ id: str
       {g && <Panel title="Grading"><dl className="facts"><dt>Source</dt><dd>{text(grading.source, g.source)}</dd><dt>Information</dt><dd>{text(grading.information, g.information)}</dd><dt>Handling</dt><dd>{text(grading.handling, g.handling)}</dd></dl></Panel>}
       {r.data.discreet && <p className="note bad"><strong>Discreet.</strong> The officer asked not to be called or radioed.</p>}
       {r.data.details && <Panel title="The incident"><IncidentView d={r.data.details} /></Panel>}
-      <Panel title={r.data.details ? "What happened" : "What was recorded"}><p className="pre">{r.body || "No details were given."}</p></Panel>
+      {r.data.form && <Panel title={r.data.form.name}><SentFormView form={r.data.form} /></Panel>}
+      {!r.data.form && <Panel title={r.data.details ? "What happened" : "What was recorded"}><p className="pre">{r.body || "No details were given."}</p></Panel>}
       {p.has("evidence") && <Panel title="Evidence" flush>{evidence.length > 0 && <ul className="list">{evidence.map((e) => <li key={e.id}><span><a className="strong" href={`/office/evidence/${e.id}`}>{e.filename}</a><span className="small muted" style={{ display: "block" }}>{e.exhibit}. {e.who}, {whenText(e.created_at)}, {bytes(e.size_bytes)}</span></span><State is={e.status} /></li>)}</ul>}<div style={{ padding: "4px 20px 18px" }}>{(mine || p.can("evidence.manage") || p.can("live.manage")) ? <Upload kind="evidence" target={r.id} label="Add evidence" /> : !evidence.length && <p className="muted">None.</p>}</div></Panel>}
       {file && <IncidentBelow r={r} f={file} />}
       {response.length > 0 && <Panel title="Response"><ul className="history">{response.map((x, i) => <li key={i}><strong>{x.action}</strong> <span className="muted">{x.who}, {whenText(x.created_at)}</span>{x.note && <div>{x.note}</div>}</li>)}</ul></Panel>}

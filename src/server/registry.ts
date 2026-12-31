@@ -17,6 +17,8 @@ import { peopleActions } from "./people";
 import { registerActions } from "./registers";
 import { rosterActions } from "./roster";
 import { shiftActions } from "./shifts";
+import { formActions } from "./forms";
+import { recruitActions } from "./recruit";
 
 const mine = {
   "me.readAll": action(z.object({}), async ({ p, db }) => { await db.query("update notifications set read_at = now() where person_id = $1 and read_at is null", [p.id]); }),
@@ -26,4 +28,4 @@ const mine = {
   }),
 };
 /** Every change the company application can make, in one place. */
-export const actions: Record<string, Action> = { ...recordActions, ...incidentActions, ...registerActions, ...rosterActions, ...shiftActions, ...evidenceActions, ...chatActions, ...payrollActions, ...reportActions, ...adminActions, ...peopleActions, ...importActions, ...setupActions, ...licenceActions, ...invoiceActions, ...clientActions, ...retentionActions, ...mine };
+export const actions: Record<string, Action> = { ...formActions, ...recruitActions, ...recordActions, ...incidentActions, ...registerActions, ...rosterActions, ...shiftActions, ...evidenceActions, ...chatActions, ...payrollActions, ...reportActions, ...adminActions, ...peopleActions, ...importActions, ...setupActions, ...licenceActions, ...invoiceActions, ...clientActions, ...retentionActions, ...mine };

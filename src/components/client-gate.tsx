@@ -16,3 +16,11 @@ export function ClientGate({ org }: { org: string }) {
     {bad && <p className="wrong" role="alert">{bad}</p>}<button className="btn" disabled={busy}>{busy ? "Sending…" : "Send me a code"}</button></form>;
 }
 export function ClientOut() { const router = useRouter(); return <button type="button" className="btn quiet small" onClick={() => void post("/api/client/close", {}).then(() => router.refresh())}>Sign out</button>; }
+/** The client signs off a shared form, with an optional note. */
+export function ClientSignOff({ id }: { id: string }) {
+  const router = useRouter(), [open, setOpen] = useState(false), [note, setNote] = useState(""), [busy, setBusy] = useState(false), [wrong, setWrong] = useState("");
+  if (!open) return <button type="button" className="btn soft small" onClick={() => setOpen(true)}>Sign off</button>;
+  return <div className="stack" style={{ gap: 8 }}><label className="label" htmlFor={`n${id}`}>Note (optional)</label><input id={`n${id}`} className="input" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
+    {wrong && <p role="alert" className="wrong">{wrong}</p>}
+    <div className="row"><button type="button" className="btn small" disabled={busy} onClick={async () => { setBusy(true); const r = await post("/api/client/signoff", { id, note }); setBusy(false); if (!r.ok) setWrong(r.error); else router.refresh(); }}>{busy ? "Signing…" : "Confirm sign-off"}</button><button type="button" className="btn quiet small" onClick={() => setOpen(false)}>Cancel</button></div></div>;
+}

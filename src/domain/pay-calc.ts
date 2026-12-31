@@ -25,7 +25,7 @@ export type PayElement = {
 };
 export type Issue = { severity: "blocking" | "warning"; message: string };
 
-export type RateRecord = { id: string; reference: string; scope: string; employeeId: string | null; role: string | null; hourly: unknown; overtimeMultiplier: unknown; premiums?: { night: unknown; weekend: unknown; holiday: unknown }; from: string; status: string };
+export type RateRecord = { id: string; reference: string; scope: string; employeeId: string | null; role: string | null; siteId?: string | null; hourly: unknown; overtimeMultiplier: unknown; premiums?: { night: unknown; weekend: unknown; holiday: unknown }; from: string; status: string };
 export type ChosenRate = { id: string; reference: string; ratePence: number; overtimePercent: number | null; premiums: { night: number | null; weekend: number | null; holiday: number | null }; scope: string; from: string };
 
 const MAX_MULTIPLIER_PERCENT = 500;
@@ -49,14 +49,18 @@ export function multiplierPercent(value: unknown, label: string): number | null 
 }
 
 /**
- * Which pay rate applies to this person on this date. An employee-specific rate beats a role rate, which beats the company default.
- * Only active rates that have started are considered, and the most recently started one wins. Site rates are not used because a
- * timesheet covers a whole period and is not tied to a site.
+ * Which pay rate applies to this person on this date, at this site. A person's own rate comes first; then a rate for their job title at
+ * the site, then the site's rate for everyone, then a rate for their job title, then the company default. Only active rates that have
+ * started are considered, and within a tier the most recently started one wins.
  */
-export function pickRate(rates: readonly RateRecord[], person: { id: string; jobTitle: string | null }, on: string): ChosenRate | null {
+export function pickRate(rates: readonly RateRecord[], person: { id: string; jobTitle: string | null }, on: string, siteId?: string | null): ChosenRate | null {
   const started = rates.filter((rate) => rate.status === "active" && rate.from <= on);
+  const sameRole = (rate: RateRecord) => !!rate.role && !!person.jobTitle && rate.role.trim().toLowerCase() === person.jobTitle.trim().toLowerCase();
+  const atSite = started.filter((rate) => rate.scope === "Site" && !!siteId && rate.siteId === siteId);
   const tiers = [
     started.filter((rate) => rate.scope === "Employee" && rate.employeeId === person.id),
+    atSite.filter(sameRole),
+    atSite.filter((rate) => !rate.role),
     started.filter((rate) => rate.scope === "Role" && !!rate.role && !!person.jobTitle && rate.role.trim().toLowerCase() === person.jobTitle.trim().toLowerCase()),
     started.filter((rate) => rate.scope === "Default"),
   ];

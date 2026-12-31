@@ -1,5 +1,6 @@
 import "server-only";
 import { planIds, planOf } from "@/domain/plans";
+import { MONTHS } from "@/domain/leave";
 import type { Letter } from "@/domain/letter";
 import { createHash, randomInt } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -136,7 +137,7 @@ const revoke = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id 
   await audit("support.revoked", { type: "support", id });
 });
 const settings = action(z.object({ controlPhone: z.string().trim().regex(/^[+0-9 ()-]{0,24}$/, "Enter a phone number"), escalateMinutes: z.coerce.number().int().min(1).max(60).default(10), assistMinutes: z.coerce.number().int().min(1).max(15).default(2), permanentPresence: z.boolean().default(false), maxShiftHours: z.coerce.number().min(4).max(24).default(13), lateMinutes: z.coerce.number().int().min(0).max(60).default(5), licenceCheckDays: z.coerce.number().int().min(1).max(90).default(30),
-  quietHours: z.boolean().default(true), region: z.enum(regions.map(([r]) => r) as [string, ...string[]]).default("england-and-wales"), nightFrom: z.iso.time({ precision: -1 }).default("23:00"), nightTo: z.iso.time({ precision: -1 }).default("06:00"), onCostPercent: z.coerce.number().min(0, "Enter 0 to 100").max(100, "Enter 0 to 100").default(0),
+  quietHours: z.boolean().default(true), region: z.enum(regions.map(([r]) => r) as [string, ...string[]]).default("england-and-wales"), nightFrom: z.iso.time({ precision: -1 }).default("23:00"), nightTo: z.iso.time({ precision: -1 }).default("06:00"), clientSeesLog: z.boolean().default(false), leaveYearStart: z.enum(MONTHS).default("January"), applyOpen: z.boolean().default(false), applyRoles: z.string().trim().max(1000).default("Security officer"), applyIntro: z.string().trim().max(1500).default(""), onCostPercent: z.coerce.number().min(0, "Enter 0 to 100").max(100, "Enter 0 to 100").default(0),
   extraHolidays: z.string().trim().default("").transform((v, ctx) => { const days = v.split(/[\s,]+/).filter(Boolean); if (days.some((d) => !z.iso.date().safeParse(d).success)) { ctx.addIssue({ code: "custom", message: "Write each date as 2027-06-14" }); return z.NEVER; } return days; }) }), async ({ p, db, audit }, i) => {
   need(p, "admin.manage");
   await db.query("update organisations set settings = settings || $2 where id = $1", [p.organisationId, JSON.stringify(i)]);

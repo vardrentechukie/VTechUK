@@ -1,4 +1,7 @@
 import "server-only";
+import type { SentForm } from "@/domain/forms";
+import { addDays, fromLondon } from "@/domain/time";
+import { signOffForm } from "./forms";
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import type { PoolClient } from "pg";
 import { cookies } from "next/headers";
@@ -113,7 +116,36 @@ async function withClient<T>(work: (db: PoolClient, c: ClientSession) => Promise
 export const clientHome = (q: { site?: string; from: string; to: string }) => withClient(async (db, c) => {
   const site = c.sites.find((s) => s.id === q.site) ?? c.sites[0], report = site ? await siteReport(db, site.id, q.from, q.to) : null;
   if (site) await writeAudit(db, c.org, null, "client_login.viewed", { type: "site", id: site.id }, { login: c.userId, from: q.from, to: q.to });
-  return { c, site, report, incidents: site ? await clientIncidents(db, site.id, q.from, q.to) : [], invoices: c.seeInvoices ? await clientInvoices(db, c.clientId) : null };
+  return { c, site, report, proof: site ? await clientProof(db, c, site.id, q.from, q.to) : null, incidents: site ? await clientIncidents(db, site.id, q.from, q.to) : [], invoices: c.seeInvoices ? await clientInvoices(db, c.clientId) : null };
+});
+export type ClientProof = {
+  contracted: number; delivered: number; patrols: { done: number; missed: number; recentMissed: { start: Date; end: Date; round: string }[] };
+  log: { id: string; when: Date; title: string; body: string }[] | null;
+  forms: { id: string; reference: string; when: Date; form: SentForm }[];
+};
+/**
+ * What the client is paying for, delivered: hours worked against their contract, patrols done against the rounds set, the site log if
+ * the company shares it, and the forms the company shares, which the client can sign off.
+ */
+async function clientProof(db: PoolClient, c: ClientSession, siteId: string, from: string, to: string): Promise<ClientProof> {
+  const a = fromLondon(from, "00:00"), b = fromLondon(addDays(to, 1), "00:00");
+  const contracts = (await db.query("select k.data, to_char(k.expires_on, 'YYYY-MM-DD') as ends from items k join items c on c.id = $2 where k.kind = 'contract' and k.status = 'active' and k.site_id = $1 and lower(k.data->>'client') = lower(c.title)", [siteId, c.clientId])).rows as { data: Record<string, unknown>; ends: string | null }[];
+  let contracted = 0;
+  for (const k of contracts) { const first = String(k.data.startsOn ?? from) > from ? String(k.data.startsOn) : from, last = k.ends && k.ends < to ? k.ends : to, days = Math.max(0, (Date.parse(last) - Date.parse(first)) / 86_400_000 + 1); contracted += Math.round((Number(k.data.weeklyHours ?? 0) * days * 60) / 7); }
+  const delivered = (await db.query("select coalesce(sum(worked_minutes), 0)::int as n from shifts where site_id = $1 and status in ('finished', 'approved', 'paid') and starts_at >= $2 and starts_at < $3", [siteId, a, b])).rows[0].n as number;
+  const w = (await db.query("select count(*) filter (where status = 'done')::int as done, count(*) filter (where status = 'missed')::int as missed from patrol_windows where site_id = $1 and starts_at >= $2 and starts_at < $3", [siteId, a, b])).rows[0];
+  const recentMissed = (await db.query("select w.starts_at as start, w.ends_at as end, i.title as round from patrol_windows w join items i on i.id = w.round_id where w.site_id = $1 and w.status = 'missed' and w.starts_at >= $2 and w.starts_at < $3 order by w.starts_at desc limit 10", [siteId, a, b])).rows;
+  const log = c.settings.clientSeesLog === true ? (await db.query("select id, occurred_at as when, title, left(body, 600) as body from records where site_id = $1 and type = 'occurrence' and sensitivity = 'standard' and status not in ('draft', 'rejected') and occurred_at >= $2 and occurred_at < $3 order by occurred_at desc limit 100", [siteId, a, b])).rows : null;
+  const forms = (await db.query("select r.id, r.reference, r.occurred_at as when, r.data->'form' as form from records r join form_templates t on t.id::text = r.data->'form'->>'templateId' where r.site_id = $1 and r.type = 'form_submission' and t.client_visible and r.status not in ('draft', 'rejected') and r.occurred_at >= $2 and r.occurred_at < $3 order by r.occurred_at desc limit 100", [siteId, a, b])).rows;
+  return { contracted, delivered, patrols: { done: w.done, missed: w.missed, recentMissed }, log, forms };
+}
+/** The client signs off a shared form: they have seen it. It is recorded with their name, and only once. */
+export const clientSignOff = (id: string, note: string) => withClient(async (db, c) => {
+  const r = (await db.query("select r.site_id from records r join form_templates t on t.id::text = r.data->'form'->>'templateId' where r.id = $1 and r.type = 'form_submission' and t.client_visible", [id])).rows[0];
+  if (!r || !c.sites.some((s) => s.id === r.site_id)) throw notFoundError("That form");
+  await signOffForm(db, id, `${c.name}, ${c.client}`, note);
+  await writeAudit(db, c.org, null, "form.signed_off", { type: "record", id }, { login: c.userId });
+  return true;
 });
 export const clientFile = (id: string) => withClient(async (db, c) => { if (!c.seeInvoices) throw notFoundError("That invoice"); const f = await clientInvoiceFile(db, c.clientId, id, c); await writeAudit(db, c.org, null, "invoice.downloaded", { type: "invoice", id }, { login: c.userId }); return f; });
 export async function closeClient(): Promise<void> {

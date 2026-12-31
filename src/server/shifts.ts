@@ -2,10 +2,11 @@ import "server-only";
 import { randomInt, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { addDays, fromLondon, localParts } from "@/domain/time";
+import { addDays, fromLondon, localParts, timeText } from "@/domain/time";
 import { createRecord, saveVersion } from "./records";
 import { acceptedTime } from "@/domain/record-input";
 import { distanceText } from "@/domain/patrol";
+import { current, roundOf, windows } from "@/domain/patrol-rounds";
 import { action, inTenant, writeAudit } from "./action";
 import { checkPeople, type Conflict } from "./eligibility";
 import { HttpError, notFoundError, refuse } from "./errors";
@@ -183,3 +184,51 @@ export async function sweepMissedShifts(db: PoolClient, org: string): Promise<nu
   }
   return rows.length;
 }
+
+/**
+ * Once a patrol round's window is over (with its grace minutes), records whether it was done: enough different checkpoints at the site
+ * scanned inside it. A missed window tells the control room, the site's supervisors and whoever was on shift there. Windows from before
+ * the round existed, or more than six hours old, are never judged, so setting up a round never sends a flood of alerts.
+ */
+export async function sweepPatrolRounds(db: PoolClient, org: string): Promise<number> {
+  const rounds = (await db.query("select i.id, i.site_id, i.title, i.data, i.created_at, s.name as site from items i join sites s on s.id = i.site_id where i.kind = 'patrol_round' and i.status = 'active' and s.active")).rows as { id: string; site_id: string; title: string; data: Record<string, unknown>; created_at: Date; site: string }[];
+  let missed = 0;
+  const now = new Date();
+  for (const round of rounds) {
+    const r = roundOf(round.data), since = new Date(Math.max(round.created_at.getTime(), now.getTime() - 6 * 3_600_000 - r.every * 60_000));
+    const due = windows(r, since, now).filter((w) => w.start >= round.created_at && w.end.getTime() + r.grace * 60_000 <= now.getTime());
+    if (!due.length) continue;
+    const seen = new Set((await db.query("select starts_at from patrol_windows where round_id = $1 and starts_at >= $2", [round.id, due[0].start])).rows.map((x) => (x.starts_at as Date).getTime()));
+    const points = (await db.query("select count(*)::int as n from items where kind = 'checkpoint' and status = 'active' and site_id = $1", [round.site_id])).rows[0].n as number;
+    const needed = Math.min(points, Number(round.data.needed) > 0 ? Number(round.data.needed) : points);
+    if (!needed) continue;
+    for (const w of due.filter((x) => !seen.has(x.start.getTime()))) {
+      const done = (await db.query("select count(distinct s.checkpoint_id)::int as n from patrol_scans s join items i on i.id = s.checkpoint_id and i.kind = 'checkpoint' where s.site_id = $1 and s.scanned_at >= $2 and s.scanned_at < $3", [round.site_id, w.start, new Date(w.end.getTime() + r.grace * 60_000)])).rows[0].n as number;
+      const status = done >= needed ? "done" : "missed";
+      const made = await db.query("insert into patrol_windows (round_id, site_id, starts_at, ends_at, needed, done, status) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing returning id", [round.id, round.site_id, w.start, w.end, needed, done, status]);
+      if (!made.rowCount || status === "done") continue;
+      missed += 1;
+      await writeAudit(db, org, null, "patrol.missed", { type: "item", id: round.id }, { from: w.start, to: w.end, needed, done });
+      const onShift = (await db.query("select distinct person_id from shifts where site_id = $1 and person_id is not null and status in ('on', 'finished', 'approved') and starts_at < $3 and coalesce(finished_at, ends_at) > $2", [round.site_id, w.start, w.end])).rows.map((x) => x.person_id as string);
+      const office = await peopleCovering(db, round.site_id, ["controller", "supervisor"]);
+      await notify(db, org, [...new Set([...office, ...onShift])], { title: `Patrol missed at ${round.site}: ${round.title}, ${timeText(w.start)} to ${timeText(w.end)}`, body: `${done} of ${needed} checkpoints were scanned.`, href: "/office/patrols", urgent: true });
+    }
+  }
+  return missed;
+}
+
+export type RoundView = { id: string; name: string; siteId: string; site: string; every: string; hours: string; now: { start: Date; end: Date; running: boolean; done: number; needed: number } | null; windows: { start: Date; end: Date; done: number; needed: number; status: "done" | "missed" }[] };
+/** Patrol rounds at the sites this person covers: the window due now with progress so far, and the judged windows of the last `days` days. */
+export const patrolBoard = (p: Principal, days = 7) => inTenant(p, async ({ db }): Promise<RoundView[]> => {
+  const rounds = (await db.query("select i.id, i.title, i.site_id, s.name as site, i.data from items i join sites s on s.id = i.site_id where i.kind = 'patrol_round' and i.status = 'active' and i.site_id = any($1::uuid[]) order by s.name, i.title", [p.siteIds])).rows as { id: string; title: string; site_id: string; site: string; data: Record<string, unknown> }[];
+  const out: RoundView[] = [], now = new Date();
+  for (const x of rounds) {
+    const r = roundOf(x.data), c = current(r, now);
+    const points = (await db.query("select count(*)::int as n from items where kind = 'checkpoint' and status = 'active' and site_id = $1", [x.site_id])).rows[0].n as number;
+    const needed = Math.min(points, Number(x.data.needed) > 0 ? Number(x.data.needed) : points);
+    const done = c?.running ? ((await db.query("select count(distinct s.checkpoint_id)::int as n from patrol_scans s join items i on i.id = s.checkpoint_id and i.kind = 'checkpoint' where s.site_id = $1 and s.scanned_at >= $2", [x.site_id, c.start])).rows[0].n as number) : 0;
+    const past = (await db.query("select starts_at, ends_at, done, needed, status from patrol_windows where round_id = $1 and starts_at > now() - make_interval(days => $2) order by starts_at desc", [x.id, days])).rows;
+    out.push({ id: x.id, name: x.title, siteId: x.site_id, site: x.site, every: String(x.data.every ?? ""), hours: r.from === r.to ? "all day" : `${r.from} to ${r.to}`, now: c ? { ...c, done, needed } : null, windows: past.map((w) => ({ start: w.starts_at, end: w.ends_at, done: w.done, needed: w.needed, status: w.status })) });
+  }
+  return out;
+});

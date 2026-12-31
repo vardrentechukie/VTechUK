@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { movesFor, recordStatuses, type RecordStatus } from "@/domain/lifecycle";
 import { nextDueAt } from "@/domain/lone-worker";
+import { check, unansweredIn, type FormQuestion, type SentForm } from "@/domain/forms";
 import { acceptedTime, amendRecordInput, createRecordInput, recordTypes, typeDef, type RecordType } from "@/domain/record-input";
 import { statementDeclaration } from "@/domain/grading";
 import { incidentTime, unanswered, whole, type IncidentDetails, type IncidentKind } from "@/domain/incident";
@@ -16,7 +17,7 @@ import { need, type Principal } from "./principal";
 export type RecordRow = {
   id: string; reference: string; type: RecordType; title: string; body: string; status: RecordStatus; sensitivity: string; priority: "normal" | "high" | "critical";
   site_id: string | null; site_name: string | null; author_id: string; author_name: string; assignee_name: string | null;
-  occurred_at: Date; due_at: Date | null; interval_minutes: number | null; version: number; updated_at: Date; data: { details?: IncidentDetails; discreet?: boolean; grading?: { source: string; information: string; handling: string } }; acknowledged_at: Date | null; resolved_at: Date | null; hold_at: Date | null; hold_reason: string | null;
+  occurred_at: Date; due_at: Date | null; interval_minutes: number | null; version: number; updated_at: Date; data: { details?: IncidentDetails; discreet?: boolean; grading?: { source: string; information: string; handling: string }; form?: SentForm }; acknowledged_at: Date | null; resolved_at: Date | null; hold_at: Date | null; hold_reason: string | null;
 };
 
 /**
@@ -129,12 +130,23 @@ async function makeRecord({ p, db, audit }: Ctx, input: z.output<typeof createRe
     const seen = (await db.query("select i.title, s.scanned_at from patrol_scans s join items i on i.id = s.checkpoint_id where s.person_id = $1 and s.scanned_at > now() - interval '12 hours' order by s.scanned_at desc limit 1", [p.id])).rows[0];
     if (seen) body += `\nLast checkpoint: ${seen.title}, ${timeText(seen.scanned_at)}.`;
   }
+  let sent: SentForm | null = null;
+  if (input.form && input.type === "form_submission") {
+    const t = (await db.query("select id, name, questions, needs_photo, site_ids from form_templates where id = $1", [input.form.templateId])).rows[0] as { id: string; name: string; questions: FormQuestion[]; site_ids: string[] } | undefined;
+    if (!t) throw new HttpError(400, "That form is no longer in use. Ask your supervisor.");
+    if (t.site_ids.length && (!input.siteId || !t.site_ids.includes(input.siteId))) throw new HttpError(400, "That form is not used at this site");
+    const missed = unansweredIn(t.questions, input.form.answers), result = check(t.questions, input.form.answers);
+    if (missed) throw new HttpError(400, `This question needs an answer: ${missed}`, { issues: [{ path: "form.answers", message: missed }] });
+    if (result.invalid) throw new HttpError(400, `Check the answer to: ${result.invalid}`, { issues: [{ path: "form.answers", message: result.invalid }] });
+    sent = { templateId: t.id, name: t.name, answers: input.form.answers.filter((a) => t.questions.some((x) => x.q === a.q)), problems: result.problems, checks: result.checks };
+    body = [...sent.answers.map((a) => `${a.q}: ${a.a}`), ...(body ? ["", body] : [])].join("\n");
+  }
   if (input.type === "statement" && input.declaration?.agree) body += `\n\n${statementDeclaration}\n\nSigned: ${input.declaration.name}, ${whenText(now)}`;
-  const data = { ...(input.discreet && input.type === "assistance_request" ? { discreet: true } : {}), ...(input.grading && input.type === "intelligence" ? { grading: input.grading } : {}), ...(details ? { details } : {}) };
+  const data = { ...(input.discreet && input.type === "assistance_request" ? { discreet: true } : {}), ...(input.grading && input.type === "intelligence" ? { grading: input.grading } : {}), ...(details ? { details } : {}), ...(sent ? { form: sent } : {}) };
   const reference = await newReference(db, "records", def.prefix);
   const status: RecordStatus = input.draft && def.initial === "pending" ? "draft" : def.initial;
   const interval = input.type === "lone_worker_check" ? input.checkInMinutes! : null;
-  const priority = input.type === "assistance_request" ? "critical" : input.priority;
+  const priority = input.type === "assistance_request" ? "critical" : sent?.problems.length && input.priority === "normal" ? "high" : input.priority;
   await db.query(
     `insert into records (id, organisation_id, site_id, type, reference, title, body, status, sensitivity, priority, author_id, occurred_at, interval_minutes, due_at, data)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
@@ -148,6 +160,7 @@ async function makeRecord({ p, db, audit }: Ctx, input: z.output<typeof createRe
   if (details && status === "pending") await incidentArrived(db, p.organisationId, input.id);
   const href = `/office/records/${input.id}`;
   if (input.type === "assistance_request") await notify(db, p.organisationId, await peopleCovering(db, input.siteId, ["controller", "supervisor", "administrator"]), { title: input.discreet ? "An officer needs discreet assistance: do not ring them" : "An officer needs assistance", href: "/control", urgent: true });
+  else if (sent?.problems.length) await notify(db, p.organisationId, (await peopleCovering(db, input.siteId, ["supervisor"])).filter((id) => id !== p.id), { title: `${sent.name}: ${sent.problems.length} ${sent.problems.length === 1 ? "problem" : "problems"} found`, body: sent.problems.map((x) => `${x.q}: ${x.a}`).join("; ").slice(0, 300), href, urgent: priority === "critical" });
   else if (input.priority === "critical") await notify(db, p.organisationId, (await peopleCovering(db, input.siteId, ["controller", "supervisor"])).filter((id) => id !== p.id), { title: `Critical ${def.label.toLowerCase()} reported`, href, urgent: true });
   return { id: input.id, reference };
 }

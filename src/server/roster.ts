@@ -64,12 +64,12 @@ async function assess(db: PoolClient, d: Details, rows: readonly Row[], r: OrgRu
 }
 const overtimeCost = (minutes: number, rate: { ratePence: number; overtimePercent: number | null }, overtime: boolean) => amountForMinutes(minutes, rate.ratePence, overtime ? (rate.overtimePercent ?? 100) : 100);
 /** Basic pay for the plan, for people allowed to see pay. Night, weekend and holiday rates come later, in the pay run. */
-async function labourCost(db: PoolClient, p: Principal, list: readonly Planned[]): Promise<{ pence: number; without: number } | null> {
+async function labourCost(db: PoolClient, p: Principal, list: readonly Planned[], siteId?: string): Promise<{ pence: number; without: number } | null> {
   if (!p.can("payroll.manage") || !p.has("payroll")) return null;
-  const rates: RateRecord[] = (await db.query("select id, reference, scope, person_id, job_title, hourly_pence, overtime_multiplier, to_char(starts_on, 'YYYY-MM-DD') as day, active from pay_rates")).rows.map((r) => ({ id: r.id, reference: r.reference, scope: r.scope, employeeId: r.person_id, role: r.job_title, hourly: r.hourly_pence / 100, overtimeMultiplier: r.overtime_multiplier, from: r.day, status: r.active ? "active" : "ended" }));
+  const rates: RateRecord[] = (await db.query("select id, reference, scope, person_id, job_title, site_id, hourly_pence, overtime_multiplier, to_char(starts_on, 'YYYY-MM-DD') as day, active from pay_rates")).rows.map((r) => ({ id: r.id, reference: r.reference, scope: r.scope, employeeId: r.person_id, role: r.job_title, siteId: r.site_id, hourly: r.hourly_pence / 100, overtimeMultiplier: r.overtime_multiplier, from: r.day, status: r.active ? "active" : "ended" }));
   const jobs = new Map((await db.query("select id, job_title from people where id = any($1::uuid[])", [list.flatMap((x) => x.personId ?? [])])).rows.map((x) => [x.id as string, x.job_title as string]));
   let pence = 0, without = 0;
-  for (const x of list) { const rate = x.personId ? pickRate(rates, { id: x.personId, jobTitle: jobs.get(x.personId) || null }, localParts(x.start).date) : null; if (rate) pence += overtimeCost(paidMinutes(x), rate, x.overtime); else without += 1; }
+  for (const x of list) { const rate = x.personId ? pickRate(rates, { id: x.personId, jobTitle: jobs.get(x.personId) || null }, localParts(x.start).date, siteId) : null; if (rate) pence += overtimeCost(paidMinutes(x), rate, x.overtime); else without += 1; }
   return { pence, without };
 }
 
@@ -82,7 +82,7 @@ const summary = (list: readonly Planned[]) => ({ shifts: list.length, open: list
 const preview = action(planInput, async ({ p, db }, i) => {
   manages(p, i.siteId);
   const { list, impact } = await assess(db, i, i.rows, rules(p));
-  return { rows: list.map((x) => ({ key: x.key, problems: x.problems })), totals: summary(list), impact, cost: await labourCost(db, p, list) };
+  return { rows: list.map((x) => ({ key: x.key, problems: x.problems })), totals: summary(list), impact, cost: await labourCost(db, p, list, i.siteId) };
 });
 
 type Saved = { id: string; personId: string | null; start: Date };

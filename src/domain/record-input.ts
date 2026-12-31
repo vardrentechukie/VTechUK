@@ -40,6 +40,8 @@ export const createRecordInput = z
     grading: z.object({ source: z.enum(["1", "2", "3"]), information: z.enum(["A", "B", "C", "D", "E"]), handling: z.enum(["P", "C"]) }).optional(),
     /** Incidents only: the kind, the people, vehicles and items, and what was done. */
     details: incidentDetails.optional(),
+    /** Site checks only: one of the company's own forms, and the answers. */
+    form: z.object({ templateId: z.uuid(), answers: z.array(z.object({ q: z.string().trim().min(1).max(200), a: z.string().trim().max(1000) })).max(60).default([]) }).optional(),
     /** Something written about another record, such as a statement about an incident. The two are linked. */
     aboutId: z.uuid().optional(),
     /** A formal witness statement: the writer's typed name under the legal declaration. */

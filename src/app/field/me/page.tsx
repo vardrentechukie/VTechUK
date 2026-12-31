@@ -12,15 +12,21 @@ import { signedIn } from "@/server/principal";
 import { companyAddress, sharedRoot } from "@/server/passkey-place";
 import { Companies } from "@/components/companies";
 import { listItems } from "@/server/registers";
+import { myLeave } from "@/server/people";
 export default async function Me() {
   const p = await signedIn();
   const kinds = registerKinds.filter((k) => k.self && k.id !== "task" && (!k.module || p.has(k.module)));
   const [notes, docs, pay, ...lists] = await Promise.all([myNotes(p), listDocuments(p), p.has("payroll") ? myStatements(p) : [], ...kinds.map((k) => listItems(p, k.id, { mine: true }))]);
-  const [address, root] = await Promise.all([companyAddress(), sharedRoot()]);
+  const [address, root, leave] = await Promise.all([companyAddress(), sharedRoot(), p.has("people") ? myLeave(p) : null]);
+  const h = (n: number) => `${Number.isInteger(n) ? n : n.toFixed(1)} ${n === 1 ? "hour" : "hours"}`;
   const toSign = docs.filter((d) => d.status === "published" && d.needs_signature && !d.signed);
   return <><div className="row between"><h1>{p.name}</h1><SignOut person={p.id} /></div>
     {toSign.length > 0 && <section className="panel m-lilac tint stack"><h2>To read and sign</h2>{toSign.map((d) => <a key={d.id} className="strong" href={`/field/documents/${d.id}`}>{d.title}</a>)}</section>}
     <section className="panel flush"><h2>Notifications</h2>{process.env.VAPID_PUBLIC_KEY && <div style={{ padding: "0 20px 12px" }}><PushButton publicKey={process.env.VAPID_PUBLIC_KEY} /></div>}<Notes notes={notes.slice(0, 12)} /></section>
+    {leave && <section className="panel holiday"><h2>Your holiday</h2><div className="holiday-left"><strong>{h(leave.remainingHours)}</strong><span>left to book, {leave.year}</span></div>
+      <span className="duty-bar"><i style={{ width: `${leave.entitlementHours ? Math.min(100, Math.round(((leave.approvedHours + leave.pendingHours) / leave.entitlementHours) * 100)) : 0}%` }} /></span>
+      <dl className="facts"><dt>Entitled to</dt><dd>{h(leave.entitlementHours)}</dd><dt>Approved</dt><dd>{h(leave.approvedHours)}</dd><dt>Waiting for a decision</dt><dd>{h(leave.pendingHours)}</dd></dl>
+      <p className="small muted">{leave.basis}. {leave.note}</p><a className="btn soft" href="#leave">Ask for leave</a></section>}
     <Companies root={root} here={address ? { slug: p.organisationSlug, name: p.organisationName, url: address } : null} />
     <a className="panel strong" href="/field/shifts">Your shifts</a><a className="panel strong" href="/field/security">Your sign-in</a><a className="panel strong" href="/field/help">Help</a>
     {kinds.map((k, i) => (lists[i].length > 0 || k.self === "create") && <details key={k.id} id={k.id} className="panel"><summary>{k.plural}{lists[i].length > 0 && ` (${lists[i].length})`}</summary><div className="stack">

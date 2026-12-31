@@ -101,7 +101,7 @@ const create = action(z.object({ kind: z.string(), data: z.record(z.string(), z.
   if (siteId && !p.siteIds.includes(siteId)) throw refuse("You are not assigned to that site");
   if (k.expiryNeeded && !input.expiresOn) throw new HttpError(400, `Set a date for "${k.expiry}"`);
   if (["right-to-work", "screening", "restriction"].includes(k.id) && !personId) throw new HttpError(400, "Choose the person this is about");
-  if ((k.id === "checkpoint" || k.id === "induction") && !siteId) throw new HttpError(400, "Choose the site");
+  if (["checkpoint", "induction", "patrol_round"].includes(k.id) && !siteId) throw new HttpError(400, "Choose the site");
   const reference = await newReference(db, "items", k.prefix);
   const { rows } = await db.query("insert into items (organisation_id, kind, reference, title, data, status, site_id, person_id, expires_on, created_by) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id",
     [p.organisationId, k.id, reference, nameOf(k, data), JSON.stringify(data), k.statuses[0].id, siteId, personId, k.expiry ? input.expiresOn ?? null : null, p.id]);
@@ -204,3 +204,5 @@ export async function sweepExpiries(db: PoolClient, org: string, now = new Date(
   }
   return { expired, warned };
 }
+/** For other modules: the item, if this person may see it. Otherwise "not found", the same as for an item that does not exist. */
+export const visibleItem = (db: PoolClient, p: Principal, id: string) => loadItem(db, p, id);

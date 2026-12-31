@@ -93,3 +93,13 @@ test("pay run states and approval blockers", () => {
   assert.match(approvalBlockers({ ...ok, approverId: "u1" })[0], /different person/);
   assert.deepEqual(approvalBlockers({ ...ok, approverId: "u1", requireSecondPerson: false }), []);
 });
+
+test("a site's rate beats job-title and default rates, a person's own rate beats the site, and a site rate for a job title beats the site's general rate", () => {
+  const rec = (o) => ({ id: o.ref, reference: o.ref, scope: "Default", employeeId: null, role: null, siteId: null, hourly: 10, overtimeMultiplier: 1.5, from: "2026-01-01", status: "active", ...o });
+  const rates = [rec({ ref: "D" }), rec({ ref: "R", scope: "Role", role: "Supervisor", hourly: 13 }), rec({ ref: "S", scope: "Site", siteId: "dock", hourly: 14 }), rec({ ref: "SR", scope: "Site", siteId: "dock", role: "Supervisor", hourly: 16 }), rec({ ref: "E", scope: "Employee", employeeId: "emp", hourly: 20 })];
+  assert.equal(pickRate(rates, { id: "a", jobTitle: null }, "2026-12-31", "dock").reference, "S");
+  assert.equal(pickRate(rates, { id: "a", jobTitle: "Supervisor" }, "2026-12-31", "dock").reference, "SR");
+  assert.equal(pickRate(rates, { id: "a", jobTitle: "Supervisor" }, "2026-12-31", "mall").reference, "R");
+  assert.equal(pickRate(rates, { id: "a", jobTitle: null }, "2026-12-31").reference, "D");
+  assert.equal(pickRate(rates, { id: "emp", jobTitle: "Supervisor" }, "2026-12-31", "dock").reference, "E");
+});

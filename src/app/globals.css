@@ -527,3 +527,16 @@ table th { color: var(--mute); font-weight: 500; } .count { background: #0c0c0d;
 .pills.parts a { min-height: 36px; padding: 0 16px; font-size: 13.5px; } .pills.parts a[aria-current="page"] { background: #0c0c0d; color: #fff; }
 /* Mid-size screens: the main bar needs the room, and Shift handover is also in the More menu. */
 @media (min-width: 1181px) and (max-width: 1380px) { .btn.wideonly { display: none; } }
+/* Filling in a form: big answer buttons, and a warning beside an answer that is not all right. */
+.fill .yesno, .fill .choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.fill .yesno button, .fill .choices button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 52px; min-width: 110px; padding: 0 18px; border-radius: 999px; border: 1px solid #e3e0e8; background: #fff; color: #000; font: inherit; font-weight: 500; }
+.fill .yesno button svg { width: 20px; height: 20px; } .fill .yesno button.on, .fill .choices button.on { background: #0c0c0d; color: #fff; border-color: #0c0c0d; }
+.fill .fq.bad .yesno button.on, .fill .fq.bad .choices button.on { background: var(--critical); border-color: var(--critical); } .fill .fq.bad .input { border-color: var(--critical); }
+.fill .fq-why { color: var(--critical); font-weight: 500; }
+.stats.proof-figs { grid-template-columns: repeat(3, minmax(0, 1fr)); } .proof-figs .fig { min-height: 0; padding: 20px; } .proof-figs .fig::before { display: none; } .proof-figs .fig strong { font-size: 30px; } .proof-figs .duty-bar { margin-top: 10px; background: var(--neutral-subtle); }
+@media (max-width: 760px) { .stats.proof-figs { grid-template-columns: 1fr; } }
+/* A small drop-down of extra links, such as the pay run's export formats. */
+details.menu { position: relative; } details.menu > summary { list-style: none; cursor: pointer; } details.menu > summary::-webkit-details-marker { display: none; }
+details.menu .menulist { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 260px; display: grid; padding: 6px; border-radius: 18px; background: #fff; border: 1px solid var(--edge); box-shadow: var(--lift); }
+details.menu .menulist a { padding: 10px 14px; border-radius: 12px; color: inherit; text-decoration: none; font-size: 14px; } details.menu .menulist a:hover { background: var(--neutral-subtle); }
+.panel.holiday { display: grid; gap: 12px; } .holiday-left strong { display: block; font-size: 34px; font-weight: 600; letter-spacing: -0.03em; } .holiday-left span { color: var(--fg2); font-size: 14px; } .panel.holiday .duty-bar { background: var(--neutral-subtle); } .panel.holiday .btn { justify-self: start; }

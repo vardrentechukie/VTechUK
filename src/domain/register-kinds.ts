@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { questionsOf } from "./patrol.ts";
+import { everyChoices } from "./patrol-rounds.ts";
 import type { Capability, ModuleId } from "./access.ts";
 
 /** Registers share one storage and one set of screens. Adding a kind here adds its list, form, history, permissions and expiry checks. */
@@ -44,6 +45,16 @@ export const registerKinds: readonly RegisterKindDef[] = [
   { id: "availability", label: "Availability", plural: "Availability", prefix: "AVL", group: "People", module: "people", manage: "workforce.manage", self: "create", person: true, titleFrom: "pattern", ...live,
     note: "The rota checks shifts against the days and times given here. It warns, and does not stop anyone.",
     fields: [t("pattern", "In a few words", true, "For example: weekday days only"), { key: "days", label: "Days", type: "days" }, time("earliest", "Not before"), time("latest", "Finished by"), date("fromDate", "From"), date("untilDate", "Until")] },
+  { id: "application", label: "Job application", plural: "Applications", prefix: "APP", group: "People", module: "people", manage: "workforce.manage", person: true, titleFrom: "role",
+    statuses: [s("new", "New", "warn"), s("reviewing", "Being reviewed"), s("progressed", "Taken forward", "good"), s("declined", "Not taken forward")],
+    moves: [{ from: ["new"], to: "reviewing", label: "Start reviewing" }, { from: ["new", "reviewing"], to: "progressed", label: "Take forward" }, { from: ["new", "reviewing"], to: "declined", label: "Do not take forward", confirm: "Tell them, and keep a job-related reason. Their details are deleted under your retention settings." }],
+    note: "Sent through your public application page. Ask for references from the person's page.",
+    fields: [t("role", "Applying for", true), t("phone", "Phone"), t("town", "Town or postcode"), t("licence", "SIA licence"), t("rightToWork", "Right to work in the UK"), t("availability", "Availability"), long("experience", "Experience"), t("heard", "Where they heard about the job")] },
+  { id: "reference", label: "Reference", plural: "References", prefix: "REF", group: "Compliance", module: "compliance", manage: "compliance.manage", person: true, titleFrom: "referee",
+    statuses: [s("to_request", "Not asked yet", "warn"), s("requested", "Asked", "warn"), s("received", "Received", "good"), s("checked", "Checked", "good"), s("failed", "Could not be obtained", "bad")],
+    moves: [{ from: ["received"], to: "checked", label: "Mark as checked", confirm: "This records that you have read it and it matches what the person told you." }, { from: ["to_request", "requested"], to: "failed", label: "Could not be obtained" }],
+    note: "Use Send request to email the referee a secure form. Reminders go after 3 and 7 days. Keep anything about criminal records out of here.",
+    fields: [t("referee", "Referee", true), { key: "email", label: "Referee email", type: "text", required: true }, t("organisation", "Company"), t("relationship", "How they know the person"), date("from", "Worked there from"), date("to", "Until")] },
   { id: "onboarding", label: "Onboarding step", plural: "Onboarding", prefix: "ONB", group: "People", module: "people", manage: "workforce.manage", self: "read", person: true, titleFrom: "step", ...todo,
     fields: [pick("step", "Step", ["Personal details", "Right to work", "Vetting", "Licence check", "Contract", "Payroll details", "Uniform and equipment", "Site induction"]), date("dueDate", "Due"), long("notes", "Notes")] },
   { id: "restriction", label: "Placement restriction", plural: "Restrictions", prefix: "RST", group: "People", module: "people", manage: "workforce.manage", person: true, site: true, expiry: "Ends", titleFrom: "askedBy", ...live, note: "Stops this person being given shifts at the site. Record who asked, not allegations.",
@@ -75,6 +86,9 @@ export const registerKinds: readonly RegisterKindDef[] = [
 
   { id: "checkpoint", label: "Patrol checkpoint", plural: "Patrol checkpoints", prefix: "CHK", group: "Operations", manage: "ops.manage", open: true, site: true, titleFrom: "name", ...live, note: "Set a code and print it at the checkpoint, so a visit can only be recorded by someone standing there.",
     fields: [t("name", "Checkpoint", true), num("order", "Order on the route"), t("code", "Code shown at the checkpoint"), { ...long("questions", "Yes or no questions"), hint: "One to a line, worded so that Yes means all is well. For example: Is the fire door shut? A No is sent to supervisors as a site check." }] },
+  { id: "patrol_round", label: "Patrol round", plural: "Patrol rounds", prefix: "RND", group: "Operations", manage: "ops.manage", open: true, site: true, titleFrom: "name", ...live,
+    note: "A full patrol is due in each window, from the start time to the end time. If enough checkpoints are not scanned in a window (plus the minutes allowed), the control room and the site's supervisors are told.",
+    fields: [t("name", "Name", true, "For example: Night patrol"), pick("every", "A patrol every", everyChoices), { ...time("from", "From"), required: true }, { ...time("to", "Until"), required: true, hint: "An end time before the start runs past midnight. The same time means all day." }, { key: "days", label: "On these days", type: "days", hint: "Leave empty for every day." }, { ...num("grace", "Minutes allowed after each window"), hint: "15 if left empty." }, { ...num("needed", "Checkpoints needed in each window"), hint: "Leave empty for every checkpoint at the site." }] },
   { id: "task", label: "Task", plural: "Tasks", prefix: "TSK", group: "Operations", manage: "ops.manage", self: "read", person: true, site: true, expiry: "Due", titleFrom: "task", ...todo, fields: [t("task", "Task", true), long("detail", "Detail")] },
   { id: "briefing", label: "Briefing", plural: "Briefings", prefix: "BRF", group: "Operations", manage: "ops.manage", open: true, site: true, titleFrom: "subject", ...live, fields: [t("subject", "Subject", true), long("detail", "Briefing", true)] },
   { id: "key", label: "Key or access card", plural: "Keys", prefix: "KEY", group: "Operations", manage: "ops.manage", person: true, site: true, titleFrom: "name", fields: [t("name", "Key or card", true), t("tag", "Tag number")],
