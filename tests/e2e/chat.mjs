@@ -169,7 +169,7 @@ await step("an administrator can sign someone out of every device", async () => 
 });
 
 await step("the new pages open for each role", async () => {
-  for (const [u, paths] of [[ruth, ["/office/messages", "/office/messages?q=gate", "/office/messages?show=unread", "/office/settings/messaging", "/office/notifications"]], [marcus, ["/field/messages", "/field/messages?q=gate", "/field/me"]], [priya, ["/office/messages"]]])
+  for (const [u, paths] of [[ruth, ["/office/messages", "/office/messages/new", "/office/messages?q=gate", "/office/messages?show=unread", "/office/settings/messaging", "/office/notifications"]], [marcus, ["/field/messages", "/field/messages/new", "/field/messages?q=gate", "/field/me"]], [priya, ["/office/messages"]]])
     for (const path of paths) assert.equal((await u.get(path)).status, 200, path);
 });
 await db.end();

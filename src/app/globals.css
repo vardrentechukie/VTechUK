@@ -799,3 +799,8 @@ body { background: var(--desk); }
 .convo-list { grid-template-columns: minmax(0, 1fr); } .convos { min-width: 0; overflow: hidden; }
 .field-app .composer-row .send { flex: 0 0 48px; min-width: 0; max-width: 48px; }
 .keep-for { display: inline-flex; align-items: center; gap: 6px; } .keep-for select { min-height: 38px; padding: 4px 30px 4px 12px; font-size: 13px; } .keep-for small { color: var(--mute); }
+/* The + for a new conversation, top right of Messages */
+.roundbtn.plus { width: 46px; height: 46px; flex: none; display: grid; place-items: center; border-radius: 999px; background: var(--vardren-yellow); color: #000; text-decoration: none; font-size: 20px; box-shadow: 0 8px 18px -10px rgb(150 140 0 / 0.7); }
+.roundbtn.plus svg { width: 22px; height: 22px; } .roundbtn.plus:hover { background: #fff16a; } .roundbtn.plus:focus-visible { outline: 2px solid #000; outline-offset: 3px; }
+.msg-title { align-items: center; } .msg-title h1 { margin: 0; }
+.roundbtn.plus.back { background: var(--raised); box-shadow: 0 6px 16px -10px rgb(20 22 40 / 0.35); }
