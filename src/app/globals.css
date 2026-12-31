@@ -665,3 +665,78 @@ body { background: var(--desk); }
 .slot.done { background: #fff; border-left-color: #b9bac4; color: var(--fg2); } .slot.draft { border-left-width: 1.5px; }
 .slot:not(.sure):not(.on):not(.done):not(.draft) { background: #fffbc2; border-left-color: var(--vardren-yellow); }
 .rota .slot.open, .rota .slot.gap { background: #fff; border-left: 4px solid var(--critical); }
+
+/*
+ * ===== The phone, redesigned (31 December 2026) =====
+ * The same soft workspace as the desktop: a pill header with the person's face, white cards on soft grey, a clock-in button sitting in a
+ * pressed-in well, a This week card with hatched weekends, white action tiles with coloured icon circles, and a floating bottom bar with
+ * labels. Emergencies stay red.
+ */
+.field-app { background: var(--desk); }
+.field-top { margin: calc(10px + env(safe-area-inset-top)) 14px 0; padding: 8px 8px 8px 8px; display: flex; align-items: center; gap: 12px; border-radius: 999px; background: var(--card); border: 1px solid var(--edge); box-shadow: var(--lift); }
+.field-top .face { width: 48px; height: 48px; flex: none; border: 0; box-shadow: none; display: grid; place-items: center; font-weight: 600; }
+.field-hello { flex: 1; min-width: 0; display: grid !important; gap: 0; line-height: 1.2; color: inherit; text-decoration: none; }
+.field-hello .who { font-size: 18px; font-weight: 600; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .field-hello .small { font-size: 12.5px; }
+.field-status { flex: none; gap: 6px; flex-wrap: nowrap; } .field-top .roundbtn { width: 46px; height: 46px; display: grid; place-items: center; border-radius: 999px; background: var(--raised); color: #000; }
+.field-top .roundbtn svg { width: 20px; height: 20px; }
+.field-page { padding: 14px calc(14px + env(safe-area-inset-right)) 28px calc(14px + env(safe-area-inset-left)); gap: 14px; }
+.field-app .panel, .field-app .card { border-radius: 28px; background: var(--card); box-shadow: var(--lift); }
+
+/* Clock in */
+.field-app .duty { background: var(--card); border-radius: 32px; box-shadow: var(--lift); }
+.duty.clockin { gap: 14px; padding: 18px; }
+.clockin-head strong { font-size: 32px; }
+.duty.clockin .hold.round { margin: 22px 0 18px; width: min(200px, 56vw); background: radial-gradient(circle at 35% 28%, #fffb8a, var(--vardren-yellow) 55%, #e8dc00);
+  box-shadow: 0 0 0 16px var(--soft-grey), 0 0 0 17px #fff, 0 26px 44px -18px rgb(150 140 0 / 0.65), inset 0 -8px 16px rgb(0 0 0 / 0.06); }
+.duty.clockin .hold.round .hold-label { font-size: 28px; font-weight: 600; }
+.alone-row { border-radius: 22px; background: var(--raised); box-shadow: 0 1px 2px rgb(20 22 40 / 0.05); }
+.duty-chip { border-radius: 999px; }
+.duty:not(.clockin):not(.lone.late):not(.lone.soon) { background: var(--card); }
+.duty-ring .track { fill: var(--soft-grey); stroke: #fff; }
+
+/* Help */
+.sos { min-height: 68px; border-radius: 26px; padding: 9px 16px 9px 9px; background: linear-gradient(135deg, #ef4b52, #c9222b); }
+.sos-icon { width: 50px; height: 50px; border-radius: 18px; background: rgb(255 255 255 / 0.18); }
+
+/* This week */
+.weekcard { display: grid; gap: 14px; padding: 18px 16px 16px; } .weekcard .sheet-head { margin: 0; } .weekcard h2 { font-size: 18px; margin: 0; }
+.weekcard .weekdays { gap: 5px; } .weekcard .weekdays a { flex: 1; width: auto; max-width: 52px; height: 60px; border-radius: 18px; background: var(--raised); border: 0; box-shadow: 0 1px 2px rgb(20 22 40 / 0.05); color: #0c0c0d; }
+.weekcard .weekdays a small { font-size: 11px; font-weight: 500; color: var(--mute); }
+.weekcard .weekdays a.we { background: var(--hatch), var(--soft-grey); box-shadow: none; }
+.weekcard .weekdays a.past { color: var(--mute); }
+.weekcard .weekdays a.now { background: #0c0c0d; color: #fff; } .weekcard .weekdays a.now small { color: var(--vardren-yellow); }
+.weekcard .weekdays a.has { position: relative; } .weekcard .weekdays a.has::after { content: ""; position: absolute; bottom: 7px; left: 50%; translate: -50% 0; width: 6px; height: 6px; border-radius: 999px; background: var(--tone-holiday); }
+.weekcard .weekdays a.now.has::after { background: var(--vardren-yellow); }
+
+/* Write something */
+.field-app .quick { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.quicktile { position: relative; display: grid; justify-items: start; align-content: start; gap: 2px; min-height: 0; padding: 14px 14px 16px; border-radius: 24px; background: var(--raised); color: #0c0c0d; text-decoration: none; text-align: left; box-shadow: 0 1px 2px rgb(20 22 40 / 0.05); overflow: visible; }
+.quicktile::before { display: none; }
+.quicktile .quickicon { width: 46px; height: 46px; margin: 0 0 12px; display: grid; place-items: center; border-radius: 999px; background: var(--tone); box-shadow: none; }
+.quicktile .quickicon svg { width: 22px; height: 22px; }
+.quicktile .quickname { font-weight: 600; font-size: 15px; line-height: 1.25; } .quicktile .quicksub { font-size: 12.5px; color: var(--mute); }
+.quicktile .quickgo { position: absolute; top: 16px; right: 16px; width: 20px; height: 20px; color: var(--fg2); }
+.quicktile:active { transform: scale(0.98); }
+.field-app .section-title { margin: 4px 4px 10px; font-size: 18px; }
+
+/* Bottom bar */
+.field-app .tabs { margin: 0 14px max(12px, env(safe-area-inset-bottom)); padding: 6px; gap: 4px; border-radius: 30px; background: var(--card); border: 1px solid var(--edge); box-shadow: 0 -2px 0 rgb(255 255 255 / 0.6) inset, 0 18px 40px -16px rgb(20 22 40 / 0.35); }
+.field-app .tabs a { height: 62px; border-radius: 24px; background: transparent; display: grid; place-content: center; justify-items: center; gap: 3px; color: var(--fg2); }
+.field-app .tabs .tablabel { position: static; width: auto; height: auto; overflow: visible; clip-path: none; font-size: 11.5px; font-weight: 500; }
+.field-app .tabs .icon svg { width: 22px; height: 22px; }
+.field-app .tabs a[aria-current="page"] { background: #0c0c0d; color: #fff; } .field-app .tabs a[aria-current="page"] .icon { color: var(--vardren-yellow); }
+
+/* Office pages on a phone: the same pill header and floating bar */
+@media screen and (max-width: 820px), screen and (max-height: 500px) and (pointer: coarse) {
+  .window { background: var(--desk); }
+  .top .mast { margin: calc(10px + env(safe-area-inset-top)) 14px 0; padding: 8px 8px 8px 16px; border-radius: 999px; background: var(--card); border: 1px solid var(--edge); box-shadow: var(--lift); }
+  .top .sub { padding-top: 10px; }
+  .railbox .rail { background: var(--card); border: 1px solid var(--edge); box-shadow: 0 18px 40px -16px rgb(20 22 40 / 0.35); border-radius: 30px; }
+  .rail a, .rail button { background: transparent; border-radius: 24px; } .rail [aria-current] .icon { color: var(--vardren-yellow) !important; }
+}
+.field-app .pair { gap: 10px; } .field-app .pair .panel { padding: 16px; border-radius: 24px; gap: 8px; } .field-app .pair .panel strong { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; }
+/* Record picker on the phone: white tiles with coloured icon circles, the incident tile in yellow */
+.field-app .tile { border-radius: 24px; background: var(--raised); border: 0; box-shadow: 0 1px 2px rgb(20 22 40 / 0.05); }
+.field-app .tiles.icons .tile > svg { box-sizing: content-box; width: 22px; height: 22px; padding: 12px; border-radius: 999px; background: var(--pastel-lavender); color: #0c0c0d; }
+.field-app .tiles.icons .tile:nth-child(4n+2) > svg { background: var(--pastel-peach); } .field-app .tiles.icons .tile:nth-child(4n+3) > svg { background: var(--pastel-mint); } .field-app .tiles.icons .tile:nth-child(4n) > svg { background: var(--soft-yellow); }
+.field-app .tile.first { background: var(--vardren-yellow); border-radius: 26px; } .field-app .tile.first > svg { box-sizing: content-box; padding: 11px; border-radius: 999px; background: #0c0c0d; color: var(--vardren-yellow); }
