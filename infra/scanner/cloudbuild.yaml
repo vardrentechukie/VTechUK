@@ -1,0 +1,8 @@
+# Builds the virus scanner image with the same build account as the app, which can read the uploaded source and push images.
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: [build, -t, $_IMAGE, .]
+images: [$_IMAGE]
+options: { logging: CLOUD_LOGGING_ONLY }
+serviceAccount: projects/${PROJECT_ID}/serviceAccounts/vtechuk-deploy@${PROJECT_ID}.iam.gserviceaccount.com
+timeout: 1800s
