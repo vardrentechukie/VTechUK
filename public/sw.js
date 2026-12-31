@@ -1,6 +1,6 @@
 // Field app, offline. Pages: network first, last good copy when there is no signal. Build files: kept, because their names change with their contents.
 // Nothing from the office, control room, API or file downloads is ever kept. Signing out clears the pages.
-const PAGES = "vardren-pages-v1", BUILD = "vardren-build-v1";
+const PAGES = "vardren-pages-v1", BUILD = "vardren-build-v2";
 const isField = (url) => url.pathname === "/field" || url.pathname.startsWith("/field/");
 self.addEventListener("install", (e) => e.waitUntil(caches.open(BUILD).then((c) => c.addAll(["/offline.html", "/brand/vardren-wordmark.png"])).then(() => self.skipWaiting())));
 self.addEventListener("activate", (e) => e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== PAGES && k !== BUILD).map((k) => caches.delete(k)))).then(() => self.clients.claim())));
@@ -38,7 +38,7 @@ self.addEventListener("message", (e) => {
 });
 self.addEventListener("push", (e) => {
   const m = e.data?.json() ?? {};
-  e.waitUntil(self.registration.showNotification(m.title ?? "Vardren", { body: "Open Vardren to see more.", icon: "/icons/icon-192.png", badge: "/icons/icon-192.png", tag: m.title, data: m.href ?? "/", requireInteraction: true }));
+  e.waitUntil(self.registration.showNotification(m.title ?? "Vardren", { body: "Open Vardren to see more.", icon: "/icons/icon-192.png?v=2", badge: "/icons/badge-96.png?v=2", tag: m.title, data: m.href ?? "/", requireInteraction: true }));
 });
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();

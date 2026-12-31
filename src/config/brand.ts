@@ -26,10 +26,15 @@ export const brand = {
     wordmark: "/brand/vardren-wordmark.png",
     wordmarkReverse: "/brand/vardren-wordmark-reverse.png",
     emailLogo: "/brand/vardren-email-logo.png",
-    icon192: "/icons/icon-192.png",
-    icon512: "/icons/icon-512.png",
-    iconMaskable: "/icons/icon-maskable-512.png",
-    appleTouchIcon: "/icons/apple-touch-icon.png",
+    // Drawn from the vector mark (public/icons/icon.svg). The ?v= makes phones fetch new icons rather than keep old ones.
+    icon192: "/icons/icon-192.png?v=2",
+    icon512: "/icons/icon-512.png?v=2",
+    iconMaskable: "/icons/icon-maskable-512.png?v=2",
+    iconMaskable192: "/icons/icon-maskable-192.png?v=2",
+    appleTouchIcon: "/icons/apple-touch-icon.png?v=2",
+    iconSvg: "/icons/icon.svg?v=2",
+    /** White on transparent: Android shows notification badges as a silhouette. */
+    badge: "/icons/badge-96.png?v=2",
   },
   /** Kyle's palette (December 2026). Yellow is a background colour that always carries black text; light grey is never text. */
   colours: {
