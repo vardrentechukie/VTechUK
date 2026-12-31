@@ -22,12 +22,18 @@ export function Thread({ channel, me, messages, canPost, record }: { /** Offer t
   </div>{bad && <div style={{ padding: "0 16px 8px" }}><Problem reply={bad} /></div>}
     {canPost ? <Composer label="Write a message" onSend={async (body) => { if (pending.current?.text !== body) pending.current = { text: body, id: crypto.randomUUID() }; const r = await act("chat.send", { id: pending.current.id, channelId: channel, body }); setBad(r.ok ? null : r); if (r.ok) { pending.current = null; router.refresh(); } return r.ok; }} /> : <p className="muted small" style={{ padding: 14 }}>Supervisors post here. Reply to them in a direct message.</p>}</div>;
 }
-export function AskTheo({ history, ready, examples }: { history: { id: string; role: "user" | "theo"; body: string; sources: { label: string; href: string }[] }[]; ready: boolean; examples: string[] }) {
+export function AskTheo({ history, ready, examples, start }: { history: { id: string; role: "user" | "theo"; body: string; sources: { label: string; href: string }[] }[]; ready: boolean; examples: string[]; /** A question asked from the office home, sent once when the page opens. */ start?: string }) {
   const [list, setList] = useState(history);
   const [busy, setBusy] = useState(false);
   const [bad, setBad] = useState<Extract<Reply, { ok: false }> | null>(null);
   const log = useRef<HTMLDivElement>(null);
   useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [list.length, busy]);
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current || !start || !ready) return;
+    started.current = true; window.history.replaceState(null, "", location.pathname);
+    void ask(start);
+  });
   async function ask(question: string) {
     setBusy(true); setBad(null);
     setList((l) => [...l, { id: crypto.randomUUID(), role: "user", body: question, sources: [] }]);

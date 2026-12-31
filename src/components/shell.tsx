@@ -7,14 +7,14 @@ import { whenText } from "@/domain/time";
 import { counts } from "@/server/me";
 import type { Principal } from "@/server/principal";
 import { mayManage } from "@/server/registers";
-import { Parts, Rail, SearchBox, Tabs, type Section, type Tab } from "./chrome";
+import { Parts, Rail, SideRail, SearchBox, Tabs, type Section, type Tab } from "./chrome";
 import { KeepPlace } from "./keep-place";
 import { SignOut } from "./live";
 import { initials } from "./ui";
 
 /** Every signed-in desktop page: a white bar with the main menu, a row with this section's pages and the search, then the page. */
 export function Frame({ sections, home, name, detail, actions, children, menu, more, search, notes }: { sections: Section[]; home: string; name: string; detail: string; actions?: ReactNode; children: ReactNode; menu?: ReactNode; more?: ReactNode; search?: boolean; /** Unread notifications. Left out where there are none to have. */ notes?: number }) {
-  return <div className="window"><div className="railbox no-print"><Rail sections={sections} more={more} />
+  return <div className="window"><SideRail sections={sections} home={home} /><div className="railbox no-print"><Rail sections={sections} more={more} />
     <div id="account" popover="auto" className="account"><div className="stack"><p><strong>{name}</strong><br /><span className="muted small">{detail}</span></p>{menu}<div><SignOut /></div></div></div></div>
     <div><header className="top no-print"><div className="mast"><a href={home}>
       {/* eslint-disable-next-line @next/next/no-img-element */}
