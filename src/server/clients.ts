@@ -104,7 +104,7 @@ export async function openClient(slug: string, email: string, code: string, ip: 
 }
 export type ClientSession = { org: string; organisationName: string; settings: Record<string, unknown>; slug: string; userId: string; name: string; client: string; clientId: string; seeInvoices: boolean; sites: { id: string; name: string }[] };
 /** Everything is looked up again on each page, so ending a contract or a login shuts the door at once. */
-async function withClient<T>(work: (db: PoolClient, c: ClientSession) => Promise<T>): Promise<T | null> {
+export async function withClient<T>(work: (db: PoolClient, c: ClientSession) => Promise<T>): Promise<T | null> {
   const [org, secret] = ((await cookies()).get(cookieName)?.value ?? "").split(".");
   if (!secret || !z.uuid().safeParse(org).success) return null;
   return withTenant(org, async (db) => {

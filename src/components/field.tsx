@@ -92,7 +92,7 @@ export function EntryForm({ person, type, sites, hint, critical, files: takesFil
 
 export type Check = { id: string; title: string; dueAt: string; interval: number };
 /** Asking for help takes two deliberate taps. The location goes with it if the phone has one by then; it never waits for it. */
-export function Assistance({ person, sites, controlPhone }: { person: string; sites: Site[]; controlPhone: string }) {
+export function Assistance({ person, sites, controlPhone, compact }: { person: string; sites: Site[]; controlPhone: string; /** A small red button, for the top of a conversation. */ compact?: boolean }) {
   const box = useRef<HTMLDialogElement>(null);
   const place = useRef("");
   const [end, setEnd] = useState<Outcome>(null);
@@ -108,7 +108,7 @@ export function Assistance({ person, sites, controlPhone }: { person: string; si
     await queueAction(person, "Assistance request", "record.create", { id, type: "assistance_request", title: "Officer needs assistance", siteId: site || null, body: (place.current ? `Location: ${place.current}` : "Location not available.") + battery.current, discreet, occurredAt: new Date().toISOString() });
     setEnd(say(await flush(person), id)); setBusy(false);
   }
-  return <><button type="button" className="sos" onClick={show}><span className="sos-icon"><Siren aria-hidden /></span><span><b>I need assistance</b><small>Tells the control room straight away</small></span></button>
+  return <>{compact ? <button type="button" className="btn sos-small" onClick={show}><Siren aria-hidden />Emergency</button> : <button type="button" className="sos" onClick={show}><span className="sos-icon"><Siren aria-hidden /></span><span><b>I need assistance</b><small>Tells the control room straight away</small></span></button>}
     <dialog ref={box} aria-label="Ask for assistance"><div className="stack">{end ? <><h2>{end.state === "sent" ? "The control room has been told" : "This has NOT been sent"}</h2><p>{end.state === "sent" ? quiet ? "They have been asked not to call or radio you." : "Stay on your radio or phone." : "You have no signal. It will send when you do. Call instead if you can."}</p></> : <><h2>Tell the control room you need help?</h2><p>An alert goes to every controller and supervisor for the site. {seenAt}</p>
       {sites.length > 1 && <div className="field"><label htmlFor="hsite">Site</label><select id="hsite" className="input" value={site} onChange={(e) => setSite(e.target.value)}>{sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>}
       <button className="btn danger" disabled={busy} onClick={() => send(false)}>{busy ? "Sending…" : "Yes, send for help"}</button><button className="btn quiet" disabled={busy} onClick={() => send(true)}>Send quietly: do not call or radio me</button></>}

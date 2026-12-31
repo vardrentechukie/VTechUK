@@ -12,7 +12,7 @@ export default async function FieldRecord({ params }: { params: Promise<{ id: st
   const p = await signedIn();
   const { record: r, evidence, versions, moves, mayEdit } = await orNotFound(recordDetail(p, (await params).id));
   const back = r.status === "rejected" ? versions.find((v) => v.status === "rejected") : null;
-  return <><div className="stack" style={{ gap: 8 }}><span className="mono muted">{r.reference}</span><h1>{r.title}</h1><div className="row"><State is={r.status} /><span className="muted">{whenText(r.occurred_at)}{r.site_name && `, ${r.site_name}`}</span></div></div>
+  return <><div className="stack" style={{ gap: 8 }}><span className="mono muted">{r.reference}</span><h1>{r.title}</h1><div className="row"><State is={r.status} /><span className="muted">{whenText(r.occurred_at)}{r.site_name && `, ${r.site_name}`}</span></div>{r.sensitivity === "standard" && r.type === "incident" && r.author_id === p.id && <ActButton target={{ action: "chat.thread" }} input={{ recordId: r.id }} label="Discuss with your supervisor" tone="soft" go="/field/messages/{id}" />}</div>
     {back && <p className="note bad"><strong>{back.who} sent this back:</strong> {back.reason}</p>}
     {r.data.details && <section className="panel"><IncidentView d={r.data.details} /></section>}
     {r.data.form ? <section className="panel"><SentFormView form={r.data.form} /></section> : <section className="panel"><p className="pre">{r.body || "No details."}</p></section>}

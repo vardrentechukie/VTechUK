@@ -14,7 +14,7 @@ ingress="$(g run services describe vtechuk --region="$R" --format='value(metadat
 or() { [ -n "$1" ] && printf '%s' "$1" || printf '%s' "$2"; }
 S="_REGION=$R~_PUBLIC_URL=$(get PUBLIC_URL)~_PLATFORM_URL=$(get PLATFORM_URL)~_BEHIND_LB=$(or "$(get BEHIND_LOAD_BALANCER)" 0)~_INGRESS=$(or "$ingress" all)"
 S="$S~_MAIL_FROM=$(or "$(get MAIL_FROM)" none)~_GOOGLE_CLIENT_ID=$(or "$(get GOOGLE_CLIENT_ID)" none)~_CONTACT_EMAIL=$(or "$(get CONTACT_EMAIL)" none)"
-S="$S~_SIGNUP_OPEN=$(or "$(get SIGNUP_OPEN)" 0)~_VAPID_PUBLIC_KEY=$(get VAPID_PUBLIC_KEY)~_TENANT_HOSTS=${TENANT_HOSTS:-$(or "$(get TENANT_HOSTS)" 0)}~_THEO=$theo"
+S="$S~_SIGNUP_OPEN=$(or "$(get SIGNUP_OPEN)" 0)~_VAPID_PUBLIC_KEY=$(get VAPID_PUBLIC_KEY)~_TENANT_HOSTS=${TENANT_HOSTS:-$(or "$(get TENANT_HOSTS)" 0)}~_THEO=$theo~_SCAN_URL=$(or "$(get SCAN_URL)" none)"
 echo "Deploying $(git rev-parse --short HEAD 2>/dev/null || echo 'this folder') to $P with:"; tr '~' '\n' <<<"$S" | sed 's/^/  /'
 [ "${2:-}" != look ] || { echo "Nothing was changed."; exit 0; }
 g builds submit --config=cloudbuild.yaml --substitutions="^~^$S"

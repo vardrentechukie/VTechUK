@@ -49,7 +49,10 @@ export const retentionActions = { "retention.save": save, "record.hold": hold };
 /** Each morning, once the week's wait is over. Up to 500 of each kind a day, and the audit trail says how many went, never what they were. */
 export async function applyRetention(db: PoolClient, org: string, now = Date.now()): Promise<number> {
   const s = saved((await db.query("select settings from organisations where id = $1", [org])).rows[0]?.settings ?? {});
-  if (!s.from || Date.parse(s.from) > now) return 0;
+  // A conversation's own keeping period applies whatever the company's rules are, and never while it is held.
+  const own = (await db.query("select purge_channel_messages(5000) as n")).rows[0].n as number;
+  if (own) await writeAudit(db, org, null, "retention.deleted", undefined, { channelMessages: own });
+  if (!s.from || Date.parse(s.from) > now) return own;
   const gone: Partial<Record<KeepRule, number>> = {};
   for (const r of keepRules) if (s.choices[r.id]) { const n = (await db.query(purge[r.id], [s.choices[r.id]])).rows[0].n as number; if (n) gone[r.id] = n; }
   const total = Object.values(gone).reduce((a, b) => a + b, 0);

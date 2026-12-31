@@ -1,3 +1,4 @@
+import { myQuiet } from "@/server/chat";
 import { registerKinds } from "@/domain/register-kinds";
 import { dateText } from "@/domain/time";
 import { ActionForm } from "@/components/form";
@@ -17,10 +18,11 @@ export default async function Me() {
   const p = await signedIn();
   const kinds = registerKinds.filter((k) => k.self && k.id !== "task" && (!k.module || p.has(k.module)));
   const [notes, docs, pay, ...lists] = await Promise.all([myNotes(p), listDocuments(p), p.has("payroll") ? myStatements(p) : [], ...kinds.map((k) => listItems(p, k.id, { mine: true }))]);
-  const [address, root, leave] = await Promise.all([companyAddress(), sharedRoot(), p.has("people") ? myLeave(p) : null]);
+  const [address, root, leave, quietHours] = await Promise.all([companyAddress(), sharedRoot(), p.has("people") ? myLeave(p) : null, myQuiet(p)]);
   const h = (n: number) => `${Number.isInteger(n) ? n : n.toFixed(1)} ${n === 1 ? "hour" : "hours"}`;
   const toSign = docs.filter((d) => d.status === "published" && d.needs_signature && !d.signed);
   return <><div className="row between"><h1>{p.name}</h1><SignOut person={p.id} /></div>
+    <details className="panel"><summary>Quiet hours for routine alerts</summary><p className="small muted">Routine alerts wait until your quiet hours end. Anything urgent, and anything while you are on shift, still comes through.</p><ActionForm target={{ action: "me.quiet" }} submit="Save" fields={[{ name: "from", label: "From", type: "time", value: quietHours.qf?.slice(0, 5) ?? "" }, { name: "to", label: "Until", type: "time", value: quietHours.qt?.slice(0, 5) ?? "" }]} /></details>
     {toSign.length > 0 && <section className="panel m-lilac tint stack"><h2>To read and sign</h2>{toSign.map((d) => <a key={d.id} className="strong" href={`/field/documents/${d.id}`}>{d.title}</a>)}</section>}
     <section className="panel flush"><h2>Notifications</h2>{process.env.VAPID_PUBLIC_KEY && <div style={{ padding: "0 20px 12px" }}><PushButton publicKey={process.env.VAPID_PUBLIC_KEY} /></div>}<Notes notes={notes.slice(0, 12)} /></section>
     {leave && <section className="panel holiday"><h2>Your holiday</h2><div className="holiday-left"><strong>{h(leave.remainingHours)}</strong><span>left to book, {leave.year}</span></div>

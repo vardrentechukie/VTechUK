@@ -1,3 +1,4 @@
+import { waitingAcks } from "@/server/chat";
 import { addDays, dateText, dayText, fromLondon, hoursText, localParts } from "@/domain/time";
 import { Assistance, ReadBriefing } from "@/components/field";
 import { Duty } from "@/components/duty";
@@ -26,6 +27,7 @@ export default async function FieldHome() {
     week: (await findShifts(db, p, { from: fromLondon(monday, "00:00"), to: fromLondon(addDays(monday, 7), "00:00"), mine: true })).filter((s) => s.status !== "cancelled"),
     sent: await findRecords(db, p, { statuses: ["rejected"], mine: true }),
   }));
+  const acks = await waitingAcks(p);
   const shift = shifts.find((s) => s.status === "on") ?? shifts.find((s) => s.ends_at > now);
   const near = shift && (shift.status === "on" || shift.starts_at.getTime() - now.getTime() < 3_600_000);
   const { jobs, unsigned, place, lone, read } = await inTenant(p, async ({ db }) => ({ jobs: await myJobs(db, p), unsigned: shift && shift.status !== "on" ? await unsignedBeforeBooking(db, p, shift.site_id) : [], place: shift && shift.status !== "on" ? await sitePlace(db, shift.site_id) : undefined, lone: shift ? await siteLoneMinutes(db, shift.site_id) : null, read: await briefingsRead(db, p, briefings.map((b) => b.id)) }));
@@ -35,6 +37,7 @@ export default async function FieldHome() {
   const days = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
   const duty = shift ? { id: shift.id, status: shift.status, siteId: shift.site_id, site: shift.site_name, startsAt: shift.starts_at.toISOString(), endsAt: shift.ends_at.toISOString(), startedAt: shift.started_at?.toISOString() ?? null } : null;
   return <><Live topics={["records", "shifts"]} /><h1 className="sr">Home</h1>
+    {acks.length > 0 && <section className="panel tint m-yellow stack" style={{ gap: 8 }} role="alert"><h2>Please read and acknowledge</h2>{acks.map((a) => <a key={a.id} className="btn" href={`/field/messages/${a.channel_id}`}>{a.channel}: {a.body.slice(0, 60)}{a.body.length > 60 ? "…" : ""}</a>)}</section>}
     <Jobs person={p.id} jobs={jobs.map((j) => ({ id: j.id, status: j.status, instructions: j.instructions, site: j.site_name }))} />
     {unsigned.length > 0 && <section className="panel tint m-lavender stack" style={{ gap: 10 }}><h2>Read and sign before you clock in</h2>{unsigned.map((u) => <a key={u.id} className="btn" href={`/field/documents/${u.id}`}>{u.title}</a>)}</section>}
     <Duty person={p.id} shift={duty} near={Boolean(near && !unsigned.length)} lone={lone} place={place} controlPhone={phone} sites={p.sites} server={check ? { id: check.id, title: check.title, dueAt: check.due_at!.toISOString(), interval: check.interval_minutes ?? 60 } : null} />

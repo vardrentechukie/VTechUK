@@ -12,6 +12,7 @@ import { incidentArrived, incidentTypes } from "./incidents";
 import { action, inTenant, newReference, writeAudit, type Ctx } from "./action";
 import { HttpError, notFoundError, refuse } from "./errors";
 import { notify, peopleCovering } from "./notify";
+import { postEmergency } from "./chat";
 import { need, type Principal } from "./principal";
 
 export type RecordRow = {
@@ -160,6 +161,8 @@ async function makeRecord({ p, db, audit }: Ctx, input: z.output<typeof createRe
   if (details && status === "pending") await incidentArrived(db, p.organisationId, input.id);
   const href = `/office/records/${input.id}`;
   if (input.type === "assistance_request") await notify(db, p.organisationId, await peopleCovering(db, input.siteId, ["controller", "supervisor", "administrator"]), { title: input.discreet ? "An officer needs discreet assistance: do not ring them" : "An officer needs assistance", href: "/control", urgent: true });
+  // Out loud in the site's team chat as well, never for a discreet call: the officer's own phone would show it.
+  if (input.type === "assistance_request" && !input.discreet) await postEmergency(db, p.organisationId, input.siteId ?? null, `Emergency: ${p.name} has asked for assistance. The control room has been told.`);
   else if (sent?.problems.length) await notify(db, p.organisationId, (await peopleCovering(db, input.siteId, ["supervisor"])).filter((id) => id !== p.id), { title: `${sent.name}: ${sent.problems.length} ${sent.problems.length === 1 ? "problem" : "problems"} found`, body: sent.problems.map((x) => `${x.q}: ${x.a}`).join("; ").slice(0, 300), href, urgent: priority === "critical" });
   else if (input.priority === "critical") await notify(db, p.organisationId, (await peopleCovering(db, input.siteId, ["controller", "supervisor"])).filter((id) => id !== p.id), { title: `Critical ${def.label.toLowerCase()} reported`, href, urgent: true });
   return { id: input.id, reference };

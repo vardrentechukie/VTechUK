@@ -101,7 +101,7 @@ function AutoForm({ target, fields, extra, two, children }: { target: ActionTarg
     onInput={(e) => { const t = e.target as HTMLInputElement; if (t.name) setValues((v) => ({ ...v, [t.name]: t.value })); if (typed(e.target)) soon(1200); }}
     onChange={(e) => { if (!typed(e.target)) soon(0); }}
     onBlur={(e) => { if (typed(e.target) && timer.current) soon(0); }}>
-    {fields.map((f) => <Field key={f.name} spec={f} values={values} issue={bad?.issues?.find((i) => i.path === f.name || `data.${i.path}` === f.name)?.message} />)}
+    {fields.map((f) => <Field key={f.when ? `${f.name}:${f.when.is}` : f.name} spec={f} values={values} issue={bad?.issues?.find((i) => i.path === f.name || `data.${i.path}` === f.name)?.message} />)}
     {children}
     <p className={`wide autosave ${state}`} role="status" aria-live="polite">{said}</p>
     {bad && !bad.issues?.some((i) => known.has(i.path) || known.has(`data.${i.path}`)) && <div className="wide"><Problem reply={bad} /></div>}
@@ -143,7 +143,7 @@ function ManualForm({ target, fields, extra, submit, go, once, newId, two, child
   const known = new Set(fields.map((f) => f.name));
   return <form className={`form ${two ? "two" : ""}`} onSubmit={send} onChange={(e) => { const t = e.target as unknown as HTMLInputElement; if (t.name) setValues((v) => ({ ...v, [t.name]: t.value })); setDone(false); if (missing.length) setMissing((m) => m.filter((x) => x !== (fields.find((f) => f.name === t.name)?.label ?? t.name))); }}
     onInvalidCapture={(e) => { const t = e.target as HTMLInputElement, label = fields.find((f) => f.name === t.name)?.label ?? t.name; setDone(false); setMissing((m) => (m.includes(label) ? m : [...m, label])); }}>
-    {fields.map((f) => <Field key={f.name} spec={f} values={values} issue={bad?.issues?.find((i) => i.path === f.name || `data.${i.path}` === f.name)?.message} />)}
+    {fields.map((f) => <Field key={f.when ? `${f.name}:${f.when.is}` : f.name} spec={f} values={values} issue={bad?.issues?.find((i) => i.path === f.name || `data.${i.path}` === f.name)?.message} />)}
     {children}
     <div className="wide row"><button className={`btn ${tone}`} disabled={busy}>{busy ? "Saving…" : submit}</button>{done && !go && !once && <span role="status" className="muted">{saved}</span>}{missing.length > 0 && <span role="alert" className="wrong">Not saved yet. Fill in {missing.join(", ")} first.</span>}</div>
     {bad && !bad.issues?.some((i) => known.has(i.path) || known.has(`data.${i.path}`)) && <div className="wide"><Problem reply={bad} /></div>}

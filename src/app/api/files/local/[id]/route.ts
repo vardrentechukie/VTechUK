@@ -13,7 +13,7 @@ export const PUT = route<{ params: Promise<{ id: string }> }>(async (req, { para
   if (!localFiles()) throw new HttpError(404, "Not found");
   const p = await requirePrincipal();
   const { id } = await params;
-  const row = await inTenant(p, async ({ db }) => (await db.query("select object_key from evidence where id = $1 and uploaded_by = $2 and status = 'uploading' union all select object_key from document_versions where id = $1 and uploaded_by = $2 and status = 'uploading'", [id, p.id])).rows[0]);
+  const row = await inTenant(p, async ({ db }) => (await db.query("select object_key from evidence where id = $1 and uploaded_by = $2 and status = 'uploading' union all select object_key from document_versions where id = $1 and uploaded_by = $2 and status = 'uploading' union all select object_key from message_files where id = $1 and uploaded_by = $2 and status = 'uploading'", [id, p.id])).rows[0]);
   if (!row || !req.body) throw new HttpError(404, "Not found");
   const target = localPath("intake", row.object_key);
   await mkdir(path.dirname(target), { recursive: true });

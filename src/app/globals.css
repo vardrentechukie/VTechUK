@@ -740,3 +740,62 @@ body { background: var(--desk); }
 .field-app .tiles.icons .tile > svg { box-sizing: content-box; width: 22px; height: 22px; padding: 12px; border-radius: 999px; background: var(--pastel-lavender); color: #0c0c0d; }
 .field-app .tiles.icons .tile:nth-child(4n+2) > svg { background: var(--pastel-peach); } .field-app .tiles.icons .tile:nth-child(4n+3) > svg { background: var(--pastel-mint); } .field-app .tiles.icons .tile:nth-child(4n) > svg { background: var(--soft-yellow); }
 .field-app .tile.first { background: var(--vardren-yellow); border-radius: 26px; } .field-app .tile.first > svg { box-sizing: content-box; padding: 11px; border-radius: 999px; background: #0c0c0d; color: var(--vardren-yellow); }
+
+/* ===== Chat (31 December 2026): a list of conversations with search and filters, and a thread of bubbles with receipts ===== */
+.convo-layout { grid-template-columns: 340px minmax(0, 1fr); gap: 18px; }
+.convos { padding: 12px; display: grid; gap: 8px; align-content: start; } .convo-find .input { border-radius: 999px; background: var(--raised); box-shadow: var(--press); border-color: transparent; min-height: 44px; }
+.convo-filters { display: flex; gap: 6px; flex-wrap: wrap; } .convo-filters a { padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 500; color: var(--fg2); text-decoration: none; background: var(--raised); }
+.convo-filters a[aria-current] { background: #0c0c0d; color: #fff; }
+.convo-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.convo { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 20px; color: inherit; text-decoration: none; } .convo:hover { background: var(--raised); }
+.convo[aria-current] { background: var(--raised); box-shadow: 0 6px 16px -12px rgb(20 22 40 / 0.4); }
+.convo-face { flex: none; width: 44px; height: 44px; border-radius: 999px; display: grid; place-items: center; background: var(--vardren-yellow); color: #000; font-size: 13px; font-weight: 600; }
+.convo-face svg { width: 20px; height: 20px; } .convo-face.channel { background: var(--pastel-lavender); } .convo-face.announcement { background: #0c0c0d; color: var(--vardren-yellow); } .convo-face.thread { background: var(--pastel-peach); } .convo-face.client { background: var(--pastel-mint); }
+.convo-main { flex: 1; min-width: 0; display: grid; gap: 1px; } .convo-top { display: flex; justify-content: space-between; gap: 8px; } .convo-top strong { font-weight: 600; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .convo-top small { color: var(--mute); flex: none; }
+.convo-last { font-size: 13px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .convo-ack { color: #8a6d00; font-weight: 600; }
+.convo .count { flex: none; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px; display: grid; place-items: center; background: #0c0c0d; color: var(--vardren-yellow); font-size: 12px; font-weight: 600; }
+.convo-closed summary { padding: 6px 10px; cursor: pointer; }
+.convo-view { display: grid; gap: 12px; min-width: 0; }
+.convo-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 28px; background: var(--card); border: 1px solid var(--edge); box-shadow: var(--lift); }
+.convo-head h1 { font-size: 18px; margin: 0; line-height: 1.2; } .convo-head .grow { min-width: 0; } .convo-head p { margin: 2px 0 0; } .convo-tools { flex: none; gap: 6px; }
+.convo-thread { height: min(70dvh, 760px); } .convo-thread .log { padding: 18px; gap: 10px; background: none; }
+.convo-empty { text-align: center; margin: auto; }
+.day-line { display: flex; align-items: center; gap: 10px; color: var(--mute); font-size: 12px; font-weight: 500; margin: 6px 0; } .day-line::before, .day-line::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.msg-who { font-size: 12px; color: var(--mute); margin-bottom: -6px; align-self: flex-start; } .msg-who.me { align-self: flex-end; } .chip.tiny { font-size: 10.5px; padding: 1px 6px; margin-left: 6px; }
+.convo-thread .msg { background: var(--raised); color: #0c0c0d; border-radius: 6px 20px 20px 20px; padding: 10px 14px; box-shadow: 0 1px 2px rgb(20 22 40 / 0.06); white-space: pre-wrap; overflow-wrap: anywhere; }
+.convo-thread .msg.me { align-self: flex-end; background: #0c0c0d; color: #fff; border-radius: 20px 6px 20px 20px; }
+.convo-thread .msg.must { border: 2px solid var(--vardren-yellow); } .msg-flag { display: block; font-size: 11.5px; font-weight: 600; color: #8a6d00; margin-bottom: 4px; } .msg.me .msg-flag { color: var(--vardren-yellow); }
+.convo-thread .msg.gone { background: transparent; box-shadow: none; border: 1px dashed var(--line); color: var(--mute); }
+.msg.system { align-self: center; max-width: 92%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: #fde7e8 !important; color: #8f1d24 !important; border: 1px solid #f3b3b7; border-radius: 16px !important; font-weight: 500; font-size: 13.5px; }
+.msg.system svg { width: 18px; height: 18px; } .msg.system small { font-weight: 400; opacity: 0.8; }
+.msg-under { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: -4px; font-size: 12px; color: var(--mute); align-self: flex-start; } .msg-under.me { align-self: flex-end; }
+.receipt-tick { display: inline-flex; align-items: center; gap: 4px; } .receipt-tick svg { width: 15px; height: 15px; } .receipt-tick.read svg { color: #1f8a5b; }
+.linkish { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; padding: 0; color: var(--mute); font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline; } .linkish svg { width: 13px; height: 13px; }
+.acked { display: inline-flex; align-items: center; gap: 4px; color: #1f8a5b; font-weight: 500; } .acked svg { width: 15px; height: 15px; }
+.msg-files { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 6px; }
+.msg-files a, .file-wait { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 14px; background: rgb(0 0 0 / 0.05); color: inherit; text-decoration: none; } .msg.me .msg-files a, .msg.me .file-wait { background: rgb(255 255 255 / 0.12); }
+.msg-files img { max-width: 220px; max-height: 220px; border-radius: 10px; display: block; } .msg-files a:has(img) { flex-direction: column; align-items: flex-start; }
+.msg-files span, .picked span { display: grid; line-height: 1.25; } .msg-files small, .picked small { font-size: 11.5px; opacity: 0.75; } .msg-files svg, .file-wait svg { width: 18px; height: 18px; flex: none; }
+.file-wait.blocked { color: #b4232a; }
+.spin { animation: spin 1s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+.convo-composer { display: grid; gap: 8px; padding: 12px; border-top: 1px solid rgb(0 0 0 / 0.06); }
+.composer-row { display: flex; gap: 8px; align-items: flex-end; } .composer-row textarea { flex: 1; border-radius: 22px; min-height: 48px; max-height: 160px; background: var(--raised); box-shadow: var(--press); border-color: transparent; padding: 12px 16px; }
+.composer-row .roundbtn { width: 48px; height: 48px; flex: none; display: grid; place-items: center; border-radius: 999px; } .composer-row .roundbtn svg { width: 20px; height: 20px; } .composer-row .btn { min-height: 48px; border-radius: 999px; }
+.ask-ack { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--fg2); }
+.picked { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; } .picked li { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 10px; border-radius: 14px; background: var(--raised); font-size: 13px; }
+.picked li svg { width: 16px; height: 16px; } .picked li.stopped { color: #b4232a; } .picked li.clean svg:first-child { color: #1f8a5b; } .picked button { border: 0; background: none; padding: 2px; cursor: pointer; color: var(--mute); }
+.ack-panel { display: grid; gap: 10px; padding: 14px 18px; } .ack-panel summary { cursor: pointer; } .ack-panel .meter { height: 7px; border-radius: 999px; background: var(--soft-grey); overflow: hidden; margin: 8px 0; } .ack-panel .meter i { display: block; height: 100%; background: #1f8a5b; border-radius: inherit; }
+.found { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; } .found a { display: grid; gap: 2px; padding: 10px 12px; border-radius: 16px; background: var(--raised); color: inherit; text-decoration: none; } .found-snip { font-size: 13.5px; color: var(--fg2); } .found mark { background: var(--vardren-yellow); color: #000; border-radius: 4px; padding: 0 2px; }
+.btn.sos-small { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 14px; border-radius: 999px; background: var(--critical); color: #fff; border-color: var(--critical); font-weight: 600; } .btn.sos-small svg { width: 16px; height: 16px; }
+@media (max-width: 960px) { .convo-layout { grid-template-columns: 1fr; } .convo-layout.open > .convos { display: none; } }
+.field-app .convo-view { gap: 10px; } .field-app .convo-head { padding: 10px 12px; border-radius: 24px; } .field-app .convo-head h1 { font-size: 16px; } .field-app .convo-head .roundbtn { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 999px; background: var(--raised); text-decoration: none; color: #000; }
+.field-app .convo-tools .menu, .field-app .convo-tools .chip { display: none; }
+.field-page:has(.convo-view) { display: flex; flex-direction: column; } .field-page > .convo-view { flex: 1; min-height: 0; grid-template-rows: auto auto 1fr; } .field-page .convo-thread { height: auto; min-height: 320px; }
+.composer-row .send { display: inline-flex; align-items: center; gap: 6px; } .composer-row .send svg { width: 18px; height: 18px; }
+.convo-thread .log { min-height: 0; }
+.field-app .composer-row textarea { min-height: 48px; height: 48px; } .field-app .composer-row .send { width: 48px; padding: 0; justify-content: center; } .field-app .composer-row .send span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.field-app .convo-head p { font-size: 12px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; } .field-app .convo-face { width: 38px; height: 38px; }
+.field-app .btn.sos-small { min-height: 40px; padding: 0 12px; font-size: 14px; }
+.convo-list { grid-template-columns: minmax(0, 1fr); } .convos { min-width: 0; overflow: hidden; }
+.field-app .composer-row .send { flex: 0 0 48px; min-width: 0; max-width: 48px; }
+.keep-for { display: inline-flex; align-items: center; gap: 6px; } .keep-for select { min-height: 38px; padding: 4px 30px 4px 12px; font-size: 13px; } .keep-for small { color: var(--mute); }

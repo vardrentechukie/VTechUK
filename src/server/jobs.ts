@@ -1,4 +1,5 @@
 import "server-only";
+import { sweepScans } from "./scan";
 import type { PoolClient } from "pg";
 import { appPool, withTenant } from "./db";
 import { remindIncidentActions, sweepIncidentRules } from "./incidents";
@@ -18,7 +19,7 @@ type Work = (db: PoolClient, org: string) => Promise<Record<string, number>>;
 export const jobs: Record<string, (org: string) => Promise<Record<string, number>>> = {
   /** Every minute: people's safety first, then sending what that produced. */
   minute: async (org) => {
-    const work: Work = async (db) => ({ ...(await sweepLoneWorkers(db, org)), missedShifts: await sweepMissedShifts(db, org), unfinishedShifts: await sweepUnfinishedShifts(db, org), missedPatrols: await sweepPatrolRounds(db, org), incidentRules: await sweepIncidentRules(db, org) });
+    const work: Work = async (db) => ({ ...(await sweepLoneWorkers(db, org)), missedShifts: await sweepMissedShifts(db, org), unfinishedShifts: await sweepUnfinishedShifts(db, org), missedPatrols: await sweepPatrolRounds(db, org), filesChecked: await sweepScans(db), incidentRules: await sweepIncidentRules(db, org) });
     return { ...(await withTenant(org, (db) => work(db, org))), ...(await sendOutbox(org)) };
   },
   /** Every night: stored evidence against its fingerprints. */

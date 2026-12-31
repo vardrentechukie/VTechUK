@@ -22,6 +22,13 @@ export function spanText(ms: number): string {
   return m < 1 ? "under a minute" : m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}` : `${Math.floor(m / 1440)} day${m < 2880 ? "" : "s"}`;
 }
 /** Between 21:00 and 07:00 in London, the moment the quiet ends. Otherwise null. */
+/** A person's own quiet hours, "22:00" to "07:00" style, which may run past midnight. Returns when they end, or null outside them. */
+export function quietWindowEnd(at: Date, from: string | null, to: string | null): Date | null {
+  if (!from || !to || from === to) return null;
+  const { date, time } = localParts(at), f = from.slice(0, 5), t = to.slice(0, 5);
+  if (f < t) return time >= f && time < t ? fromLondon(date, t) : null;
+  return time >= f ? fromLondon(addDays(date, 1), t) : time < t ? fromLondon(date, t) : null;
+}
 export function quietUntil(at: Date): Date | null {
   const { date, time } = localParts(at);
   return time >= "21:00" ? fromLondon(addDays(date, 1), "07:00") : time < "07:00" ? fromLondon(date, "07:00") : null;

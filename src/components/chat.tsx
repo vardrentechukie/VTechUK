@@ -1,26 +1,12 @@
 "use client";
-import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { act, post, type Reply } from "@/lib/client";
+import { post, type Reply } from "@/lib/client";
 import { Problem } from "./form";
 
-type Message = { id: string; body: string; author: string; author_id: string; when: string };
 function Composer({ onSend, label, hint, busy }: { onSend: (text: string) => Promise<boolean>; label: string; hint?: string; busy?: boolean }) {
   const [text, setText] = useState("");
   const go = async () => { const t = text.trim(); if (t && !busy && (await onSend(t))) setText(""); };
   return <form className="composer" onSubmit={(e) => { e.preventDefault(); void go(); }}><textarea className="input" rows={1} aria-label={label} placeholder={hint ?? label} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && matchMedia("(pointer: fine)").matches) { e.preventDefault(); void go(); } }} /><button className="btn" disabled={busy || !text.trim()}>Send</button></form>;
-}
-export function Thread({ channel, me, messages, canPost, record }: { /** Offer to start a record from someone else's message. */ record?: boolean; channel: string; me: string; messages: Message[]; canPost: boolean }) {
-  const router = useRouter();
-  const log = useRef<HTMLDivElement>(null);
-  const [bad, setBad] = useState<Extract<Reply, { ok: false }> | null>(null);
-  const pending = useRef<{ text: string; id: string } | null>(null);
-  useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [messages.length]);
-  return <div className="panel flush thread"><div className="log" ref={log} role="log" aria-label="Messages" tabIndex={0}>
-    {!messages.length && <p className="muted">No messages yet.</p>}
-    {messages.map((m, i) => <div key={m.id} style={{ display: "contents" }}>{(i === 0 || messages[i - 1].author_id !== m.author_id) && <div className="small muted" style={{ alignSelf: m.author_id === me ? "flex-end" : "flex-start", marginBottom: -8 }}>{m.author_id === me ? "You" : m.author}, {m.when}</div>}<div className={`msg ${m.author_id === me ? "me" : ""}`}>{m.body}</div>{record && <a className="small muted" style={{ alignSelf: m.author_id === me ? "flex-end" : "flex-start", marginTop: -8 }} href={`/office/records/new?message=${m.id}`}>Make a record</a>}</div>)}
-  </div>{bad && <div style={{ padding: "0 16px 8px" }}><Problem reply={bad} /></div>}
-    {canPost ? <Composer label="Write a message" onSend={async (body) => { if (pending.current?.text !== body) pending.current = { text: body, id: crypto.randomUUID() }; const r = await act("chat.send", { id: pending.current.id, channelId: channel, body }); setBad(r.ok ? null : r); if (r.ok) { pending.current = null; router.refresh(); } return r.ok; }} /> : <p className="muted small" style={{ padding: 14 }}>Supervisors post here. Reply to them in a direct message.</p>}</div>;
 }
 export function AskTheo({ history, ready, examples, start }: { history: { id: string; role: "user" | "theo"; body: string; sources: { label: string; href: string }[] }[]; ready: boolean; examples: string[]; /** A question asked from the office home, sent once when the page opens. */ start?: string }) {
   const [list, setList] = useState(history);

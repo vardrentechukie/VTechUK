@@ -1,6 +1,6 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { post } from "@/lib/client";
 /** Clients have no password. Each sign-in is a code sent to the address their login was agreed for. */
 export function ClientGate({ org }: { org: string }) {
@@ -23,4 +23,23 @@ export function ClientSignOff({ id }: { id: string }) {
   return <div className="stack" style={{ gap: 8 }}><label className="label" htmlFor={`n${id}`}>Note (optional)</label><input id={`n${id}`} className="input" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
     {wrong && <p role="alert" className="wrong">{wrong}</p>}
     <div className="row"><button type="button" className="btn small" disabled={busy} onClick={async () => { setBusy(true); const r = await post("/api/client/signoff", { id, note }); setBusy(false); if (!r.ok) setWrong(r.error); else router.refresh(); }}>{busy ? "Signing…" : "Confirm sign-off"}</button><button type="button" className="btn quiet small" onClick={() => setOpen(false)}>Cancel</button></div></div>;
+}
+
+/** The client's reply box in a conversation with their security company. */
+export function ClientReply({ channel }: { channel: string }) {
+  const router = useRouter();
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [bad, setBad] = useState("");
+  const id = useRef<{ text: string; id: string } | null>(null);
+  return <form className="composer convo-composer" onSubmit={async (e) => {
+    e.preventDefault();
+    const body = text.trim();
+    if (!body || busy) return;
+    if (id.current?.text !== body) id.current = { text: body, id: crypto.randomUUID() };
+    setBusy(true);
+    const r = await post("/api/client/chat", { id: id.current.id, channelId: channel, body });
+    setBusy(false);
+    if (r.ok) { setText(""); setBad(""); id.current = null; router.refresh(); } else setBad(r.error);
+  }}>{bad && <p className="wrong" role="alert">{bad}</p>}<div className="composer-row"><textarea className="input" rows={2} aria-label="Write a message" placeholder="Write a message" value={text} maxLength={4000} onChange={(e) => setText(e.target.value)} /><button className="btn yellow" disabled={busy || !text.trim()}>Send</button></div></form>;
 }
