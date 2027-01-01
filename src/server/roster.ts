@@ -4,10 +4,10 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { amountForMinutes, pickRate, type RateRecord } from "@/domain/pay-calc";
 import { MAX_CYCLE, MAX_ROWS, coverTotals, coverage, generate, londonShape, mondayOf, paidMinutes, shiftKinds, span, wholeWeeks, type Cover, type Requirement, type ShiftKind, type Slot, type Stretch } from "@/domain/roster";
-import { judge, type Held } from "@/domain/shift-eligibility";
+import { judge, notesFor, type Held, type Note } from "@/domain/shift-eligibility";
 import { addDays, dateText, dayText, fromLondon, hoursText, localParts, timeText } from "@/domain/time";
 import { action, inTenant, type Ctx } from "./action";
-import { checkPeople, loadFacts, loadSites, lockPeople, rulesFor, type Conflict, type OrgRules } from "./eligibility";
+import { checkPeople, checkPeopleNoted, loadFacts, loadSites, lockPeople, rulesFor, type Conflict, type OrgRules } from "./eligibility";
 import { HttpError, notFoundError, refuse } from "./errors";
 import { notify, peopleCovering } from "./notify";
 import { need, type Principal } from "./principal";
@@ -277,22 +277,23 @@ const exchange = action(z.object({ a: z.object({ id: z.uuid(), version: z.coerce
   await handOver(ctx, one, two.person_id, { reason: "Swapped by a manager" }); await handOver(ctx, two, one.person_id, { reason: "Swapped by a manager" });
   for (const s of [one, two]) await audit("shift.swapped", { type: "shift", id: s.id }, { from: s.person_id, to: s === one ? two.person_id : one.person_id, ...(found.length && { warningsAccepted: found.map((x) => x.c.message), reason: i.reason }) });
 });
-type Fit = { level: "good" | "warn" | "stop"; why: string };
-const fitOf = (list: readonly Conflict[]): Fit => ({ level: list.some((c) => c.blocking) ? "stop" : list.length ? "warn" : "good", why: [...list].sort((a, b) => Number(b.blocking) - Number(a.blocking)).map((c) => c.message).join(" ") });
+/** Green: can work. Amber: can work, but something needs a look soon. Red: cannot be assigned. Blue: can work under conditions. */
+type Fit = { level: "good" | "warn" | "stop" | "cond"; why: string };
+const fitOf = (list: readonly Conflict[], notes: readonly Note[] = []): Fit => ({ level: list.some((c) => c.blocking) ? "stop" : list.length || notes.some((n) => n.tone === "amber") ? "warn" : notes.length ? "cond" : "good", why: [...[...list].sort((a, b) => Number(b.blocking) - Number(a.blocking)).map((c) => c.message), ...notes.map((n) => n.message)].join(" ") });
 /** What someone could work this week, or who could work one shift. Colours the rota while something is being dragged. Saves nothing. */
 const fits = action(z.object({ personId: orNone(z.uuid()), shiftId: orNone(z.uuid()), from: date, to: date }).refine((x) => Boolean(x.personId) !== Boolean(x.shiftId), "Choose a person or a shift").refine((x) => x.to >= x.from && Date.parse(x.to) - Date.parse(x.from) <= 42 * 86_400_000, "Look at up to six weeks"), async ({ p, db }, i) => {
   need(p, "workforce.manage");
   const r = rules(p), reach = "active and ($1 or id = $2 or site_ids && $3::uuid[])", who = [p.role === "administrator", p.id, p.siteIds];
   if (i.shiftId) {
     const s = await lock(db, p, i.shiftId); manages(p, s.site_id);
-    const found = await checkPeople(db, (await db.query(`select id from people where ${reach}`, who)).rows.map((x) => x.id), candidate(s), r);
-    return { fits: Object.fromEntries([...found].map(([id, list]) => [id, fitOf(list)])) };
+    const found = await checkPeopleNoted(db, (await db.query(`select id from people where ${reach}`, who)).rows.map((x) => x.id), candidate(s), r);
+    return { fits: Object.fromEntries([...found].map(([id, x]) => [id, fitOf(x.conflicts, x.notes)])) };
   }
   if (!(await db.query(`select 1 from people where ${reach} and id = $4`, [...who, i.personId])).rowCount) throw notFoundError("That person");
   const list = (await db.query<Shift>("select * from shifts where site_id = any($1::uuid[]) and status in ('draft', 'scheduled') and starts_at >= $2 and starts_at < $3 and ends_at > now() limit 1000", [p.siteIds, fromLondon(i.from, "00:00"), fromLondon(addDays(i.to, 1), "00:00")])).rows;
   if (!list.length) return { fits: {} };
   const facts = (await loadFacts(db, [i.personId!], new Date(Math.min(...list.map((s) => +s.starts_at))), new Date(Math.max(...list.map((s) => +s.ends_at))), r)).get(i.personId!)!, sites = await loadSites(db, [...new Set(list.map((s) => s.site_id))]);
-  return { fits: Object.fromEntries(list.map((s) => [s.id, fitOf(judge(candidate(s), facts, sites.get(s.site_id)!, r))])) };
+  return { fits: Object.fromEntries(list.map((s) => [s.id, fitOf(judge(candidate(s), facts, sites.get(s.site_id)!, r), notesFor(facts, s.site_id, sites.get(s.site_id)!, localParts(s.starts_at).date, r))])) };
 });
 /** Settles a rota up to a day. A supervisor can lock further ahead. Only an administrator can open it again. */
 const lockRota = action(z.object({ siteId: orNone(z.uuid()), to: orNone(date) }), async ({ p, db, audit }, i) => {

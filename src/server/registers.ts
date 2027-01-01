@@ -1,7 +1,8 @@
 import "server-only";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { daysUntil, dataSchema, kindDef, registerKinds, type RegisterKindDef } from "@/domain/register-kinds";
+import { daysUntil, dataSchema, kindDef, registerKinds, timeLimitedMethods, type RegisterKindDef } from "@/domain/register-kinds";
+import { syncIssues } from "./vetting";
 import { historyGaps, historyStarts } from "@/domain/screening";
 import { addDays, fromLondon } from "@/domain/time";
 import { action, inTenant, newReference, parse, writeAudit } from "./action";
@@ -81,6 +82,8 @@ export async function saveVersion(db: PoolClient, id: string, actor: string | nu
 }
 
 const common = { siteId: z.uuid().nullish().or(z.literal("").transform(() => null)), personId: z.uuid().nullish().or(z.literal("").transform(() => null)), expiresOn: z.iso.date().nullish().or(z.literal("").transform(() => null)) };
+/** Records whose changes can raise or settle something in a vetting file. */
+const vetted = ["licence", "right-to-work", "training", "screening", "reference", "restriction"];
 const nameOf = (k: RegisterKindDef, data: Record<string, unknown>) => String(data[k.titleFrom] ?? k.label).slice(0, 200);
 async function checkPersonInReach(db: PoolClient, p: Principal, personId: string | null) {
   if (!personId || p.role === "administrator" || personId === p.id) return;
@@ -101,12 +104,14 @@ const create = action(z.object({ kind: z.string(), data: z.record(z.string(), z.
   if (siteId && !p.siteIds.includes(siteId)) throw refuse("You are not assigned to that site");
   if (k.expiryNeeded && !input.expiresOn) throw new HttpError(400, `Set a date for "${k.expiry}"`);
   if (["right-to-work", "screening", "restriction"].includes(k.id) && !personId) throw new HttpError(400, "Choose the person this is about");
+  if (k.id === "right-to-work" && timeLimitedMethods.includes(String(data.method)) && !input.expiresOn) throw new HttpError(400, "A time-limited permission needs the date of the follow-up check", { issues: [{ path: "expiresOn", message: "Set the follow-up date" }] });
   if (["checkpoint", "induction", "patrol_round"].includes(k.id) && !siteId) throw new HttpError(400, "Choose the site");
   const reference = await newReference(db, "items", k.prefix);
   const { rows } = await db.query("insert into items (organisation_id, kind, reference, title, data, status, site_id, person_id, expires_on, created_by) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id",
     [p.organisationId, k.id, reference, nameOf(k, data), JSON.stringify(data), k.statuses[0].id, siteId, personId, k.expiry ? input.expiresOn ?? null : null, p.id]);
   await saveVersion(db, rows[0].id, p.id, "Created");
   await audit("item.created", { type: "item", id: rows[0].id }, { kind: k.id, reference });
+  if (personId && vetted.includes(k.id)) await syncIssues(db, p.organisationId, personId);
   if (!manage) await notify(db, p.organisationId, (await peopleCovering(db, p.siteIds[0] ?? null, ["supervisor", "administrator"])).filter((id) => id !== p.id), { title: `${k.label} to review`, body: p.name, href: `/office/registers/${k.id}/${rows[0].id}` });
   else if (personId && personId !== p.id && k.id === "task") await notify(db, p.organisationId, [personId], { title: "You have a new task", body: nameOf(k, data), href: "/field/me" });
   return { id: rows[0].id, reference };
@@ -121,6 +126,7 @@ const update = action(z.object({ id: z.uuid(), data: z.record(z.string(), z.unkn
   await db.query("update items set data = $2, title = $3, expires_on = $4, version = version + 1, updated_at = now() where id = $1", [item.id, JSON.stringify(data), nameOf(kind, data), kind.expiry ? input.expiresOn ?? null : null]);
   await saveVersion(db, item.id, p.id, input.reason);
   await audit("item.changed", { type: "item", id: item.id }, { fromVersion: item.version, reason: input.reason });
+  if (item.person_id && vetted.includes(kind.id)) await syncIssues(db, p.organisationId, item.person_id);
 });
 
 const move = action(z.object({ id: z.uuid(), to: z.string(), note: z.string().trim().max(500).default("") }), async ({ p, db, audit }, { id, to, note }) => {
@@ -129,16 +135,29 @@ const move = action(z.object({ id: z.uuid(), to: z.string(), note: z.string().tr
   const ownTask = kind.id === "task" && item.person_id === p.id;
   if (!mayManage(p, kind) && !ownTask) throw refuse();
   if (!step || to === "paid") throw new HttpError(409, "That entry cannot move to that state from here");
+  if (step.reasonNeeded && note.length < 5) throw new HttpError(400, kind.id === "screening" ? "Write the conditions they work under" : "Say why", { issues: [{ path: "note", message: kind.id === "screening" ? "Write the conditions they work under" : "Say why" }] });
   if (item.person_id === p.id && kind.self && to === "approved") throw refuse("Someone else has to approve your own request");
   if (to === "valid" && item.expires_on && daysUntil(item.expires_on, new Date()) < 0) throw new HttpError(409, "The expiry date has passed. Change the date before marking it as checked.");
+  if (kind.id === "screening" && to === "conditional") {
+    if (!item.expires_on) throw new HttpError(409, "Set “Screen again by” to the last day of conditional deployment first.");
+    const t = (await db.query("select t.conditional, t.name from people x join screening_templates t on t.id = x.template_id where x.id = $1", [item.person_id])).rows[0];
+    if (t && !t.conditional) throw new HttpError(409, `The ${t.name} template does not allow conditional deployment.`);
+  }
+  if (kind.id === "screening" && to === "cleared") {
+    const t = (await db.query("select t.approval from people x join screening_templates t on t.id = x.template_id where x.id = $1", [item.person_id])).rows[0];
+    if (t?.approval === "two" && !(await db.query("select 1 from vetting_events where person_id = $1 and what = 'approved' and actor_id <> $2", [item.person_id, p.id])).rowCount) throw new HttpError(409, "Their role needs two people. Someone else must approve their vetting before you clear it.");
+  }
   if (kind.id === "screening" && to === "cleared" && item.data.standard === "BS 7858") {
     const h = await screeningHistory(db, item);
     if (h.gaps.length) throw new HttpError(409, `The history has ${h.gaps.length === 1 ? "a gap" : `${h.gaps.length} gaps`} of more than 31 days. Account for ${h.gaps.length === 1 ? "it" : "them"}, or clear with limits.`);
     if (h.entries.some((e) => !e.verified_at)) throw new HttpError(409, "Part of the history has not been checked yet.");
   }
+  if (kind.id === "screening" && ["conditional", "limited"].includes(to) && note) await db.query("update items set data = data || jsonb_build_object('conditions', $2::text) where id = $1", [id, note]);
   await db.query("update items set status = $2, version = version + 1, updated_at = now() where id = $1", [id, to]);
   await saveVersion(db, id, p.id, note || step.label);
+  if (item.person_id && ["screening", "reference", "right-to-work", "licence"].includes(kind.id)) await db.query("insert into vetting_events (person_id, step, actor_id, what, detail) values ($1, $2, $3, $4, $5)", [item.person_id, { screening: to === "conditional" ? "conditional" : "cleared", reference: "references", "right-to-work": "right-to-work", licence: "licence" }[kind.id], p.id, `${kind.label}: ${kind.statuses.find((x) => x.id === to)?.label ?? to}`, JSON.stringify({ note: note || undefined })]);
   await audit("item.moved", { type: "item", id }, { from: item.status, to });
+  if (item.person_id && vetted.includes(kind.id)) await syncIssues(db, p.organisationId, item.person_id);
   if (item.person_id && item.person_id !== p.id && kind.self) await notify(db, p.organisationId, [item.person_id], { title: `${kind.label}: ${kind.statuses.find((s) => s.id === to)?.label ?? to}`, body: item.title, href: "/field/me" });
 });
 export type HistoryRow = { id: string; from: string; to: string; activity: string; detail: string; verified_at: Date | null; verifier: string | null };
@@ -159,6 +178,7 @@ const historyAdd = action(z.object({ itemId: z.uuid(), from: z.iso.date(), to: z
   if (i.to < i.from) throw new HttpError(400, "The last day must be after the first", { issues: [{ path: "to", message: "The last day must be after the first" }] });
   await db.query("insert into screening_history (organisation_id, item_id, from_day, to_day, activity, detail) values ($1, $2, $3, $4, $5, $6)", [p.organisationId, item.id, i.from, i.to, i.activity, i.detail]);
   await audit("screening.history_added", { type: "item", id: item.id }, { from: i.from, to: i.to });
+  if (item.person_id) await syncIssues(db, p.organisationId, item.person_id);
 });
 const historyMark = action(z.object({ itemId: z.uuid(), id: z.uuid(), to: z.enum(["verified", "removed"]) }), async ({ p, db, audit }, i) => {
   const item = await openScreening(db, p, i.itemId);
@@ -166,6 +186,7 @@ const historyMark = action(z.object({ itemId: z.uuid(), id: z.uuid(), to: z.enum
   const done = i.to === "verified" ? await db.query("update screening_history set verified_by = $3, verified_at = now() where id = $1 and item_id = $2", [i.id, item.id, p.id]) : await db.query("delete from screening_history where id = $1 and item_id = $2", [i.id, item.id]);
   if (!done.rowCount) throw notFoundError("That entry");
   await audit(`screening.history_${i.to}`, { type: "item", id: item.id }, { entry: i.id });
+  if (item.person_id) await syncIssues(db, p.organisationId, item.person_id);
 });
 /** An officer says they have read a briefing. Changing the briefing asks everyone again. */
 const briefingRead = action(z.object({ id: z.uuid() }), async ({ p, db }, { id }) => {

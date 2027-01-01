@@ -9,11 +9,12 @@ import { averagingWeeks, weekHours, workingTimeConflicts, type Worked } from "./
  */
 export type Conflict = { rule: string; message: string; blocking: boolean };
 export type Held = Worked & { id: string; siteId: string };
-export type Item = { kind: string; title: string; status: string; data: Record<string, unknown>; siteId: string | null; expires: string | null };
+export type Item = { kind: string; title: string; status: string; data: Record<string, unknown>; siteId: string | null; expires: string | null; /** For an SIA licence: when it was last found on the register. */ checked?: string | null };
 export type PersonFacts = { name: string; active: boolean; /** Applicant, onboarding, active, suspended or left. */ stage?: string; everySite: boolean; siteIds: readonly string[]; startsOn: string | null; endsOn: string | null; optedOut: boolean; others: readonly Held[]; items: readonly Item[] };
-export type SiteFacts = { licenceType: string; inductionRequired: boolean };
+/** `licenceType` "none" means work that needs no SIA licence, such as cleaning. */
+export type SiteFacts = { licenceType: string; inductionRequired: boolean; requiredTraining?: readonly string[]; noConditional?: boolean; vulnerable?: boolean; keyholding?: boolean; loneWorking?: boolean };
 /** `people` and `compliance` say whether the organisation uses those modules. An empty register they never asked for must not stop a rota. */
-export type Rules = { permanentPresence: boolean; people: boolean; compliance: boolean; minRestHours: number; maxShiftHours: number };
+export type Rules = { permanentPresence: boolean; people: boolean; compliance: boolean; minRestHours: number; maxShiftHours: number; /** Days between checks on the SIA register. */ recheckDays?: number };
 export type Candidate = { siteId: string; start: Date; end: Date; breakMinutes: number; qualifications?: readonly string[]; /** Shifts to leave out, such as the one being changed. */ except?: readonly string[] };
 
 const HOUR = 3_600_000;
@@ -36,7 +37,7 @@ export function judge(c: Candidate, f: PersonFacts, site: SiteFacts, rules: Rule
   const length = (+c.end - +c.start) / HOUR;
   if (length > rules.maxShiftHours) warn("shift-length", `This shift is ${Number(length.toFixed(1))} hours, longer than your ${rules.maxShiftHours}-hour limit.`);
 
-  const of = (kind: string) => f.items.filter((i) => i.kind === kind), covers = (i: Item) => i.status === "valid" && (!i.expires || i.expires >= last);
+  const of = (kind: string) => f.items.filter((i) => i.kind === kind);
   const leave = of("leave").filter((l) => l.status === "approved"), opens = addDays(last, -7 * averagingWeeks(rules.permanentPresence));
   const leaveDays = leave.reduce((n, l) => { const a = String(l.data.startDate) > opens ? String(l.data.startDate) : opens, b = String(l.data.endDate) < last ? String(l.data.endDate) : last; return n + Math.max(0, (Date.parse(b) - Date.parse(a)) / 86_400_000 + 1); }, 0);
   // A shift that falls on approved leave will not be worked, so it is stopped here and its hours count towards nothing.
@@ -47,23 +48,80 @@ export function judge(c: Candidate, f: PersonFacts, site: SiteFacts, rules: Rule
   if (rules.people) {
     if (of("absence").some((a) => a.status === "active" && a.data.absenceType === "Sickness" && String(a.data.startDate) <= last && (!a.data.endDate || String(a.data.endDate) >= day))) stop("sick", "They are recorded as off sick.");
     out.push(...availabilityConflicts({ date: day, start: localParts(c.start).time, end: localParts(c.end).time }, of("availability").filter((a) => a.status === "active" && (a.data.days || a.data.earliest || a.data.latest)).map((a) => ({ days: a.data.days, earliest: a.data.earliest, latest: a.data.latest, from: a.data.fromDate, until: a.data.untilDate }))));
-    if (of("restriction").some((r) => r.status === "active" && (!r.siteId || r.siteId === c.siteId) && (!r.expires || r.expires >= day))) stop("restriction", "They have a restriction on working at that site.");
+  }
+  out.push(...paperConflicts(f, c.siteId, site, day, last, rules, c.qualifications ?? [], weekHours([...others, c], fromLondon(addDays(day, -((new Date(day).getUTCDay() + 6) % 7)), "00:00"))));
+  return out;
+}
+
+/** What someone may do under a restriction, by type. Restrictions saved before types existed keep someone off a site. */
+export const restrictionTypes = ["Cannot work at this site", "Must work with a supervisor", "Cannot work alone", "Cannot work at vulnerable-client sites", "Cannot hold keys", "Cannot work a licensable role", "No access to sensitive areas", "Non-security duties only"] as const;
+const licensable = (site: SiteFacts) => site.licenceType !== "none";
+/**
+ * The papers and restrictions alone: licence, right to work, screening, training, inductions and restrictions, for one site over some days.
+ * The rota asks this for every shift; the workforce passport asks it for every site, so both always agree.
+ */
+export function paperConflicts(f: Pick<PersonFacts, "items">, siteId: string, site: SiteFacts, day: string, last: string, rules: Rules, qualifications: readonly string[] = [], weekHoursWithShift = 0): Conflict[] {
+  const out: Conflict[] = [];
+  const stop = (rule: string, message: string) => out.push({ rule, message, blocking: true }), warn = (rule: string, message: string) => out.push({ rule, message, blocking: false });
+  const of = (kind: string) => f.items.filter((i) => i.kind === kind), covers = (i: Item) => ["valid", "cleared", "limited", "conditional"].includes(i.status) && (!i.expires || i.expires >= last);
+  if (rules.people) {
+    for (const r of of("restriction").filter((x) => x.status === "active" && (!x.expires || x.expires >= day) && (!x.data.startDate || String(x.data.startDate) <= last))) {
+      const type = String(r.data.type ?? "Cannot work at this site"), here = !r.siteId || r.siteId === siteId;
+      if (type === "Cannot work at this site" && here) stop("restriction", "They have a restriction on working at that site.");
+      else if (type === "Cannot work at vulnerable-client sites" && site.vulnerable) stop("restriction", "They may not work at a vulnerable-client site, and this is one.");
+      else if (type === "Cannot hold keys" && site.keyholding) stop("restriction", "They may not hold keys, and this site needs a keyholder.");
+      else if (type === "Cannot work alone" && site.loneWorking) stop("restriction", "They may not work alone, and this site is always lone working.");
+      else if ((type === "Cannot work a licensable role" || type === "Non-security duties only") && licensable(site)) stop("restriction", "They may not work a licensable security role, and this site needs one.");
+    }
   }
   if (rules.compliance) {
-    const licences = of("licence").filter((l) => l.title.startsWith("SIA ")), wanted = site.licenceType, right = licences.filter((l) => !wanted || l.title === wanted);
-    if (!right.some(covers)) { if (licences.length || wanted) stop("licence", wanted && !right.length ? `This site needs ${wanted}, and they do not have it on file.` : "Their SIA licence is not checked, or runs out before the shift ends."); else warn("licence", "No SIA licence is on file for them."); }
-    for (const q of c.qualifications ?? []) if (!f.items.some((i) => ["training", "licence"].includes(i.kind) && i.title.toLowerCase() === q.toLowerCase() && covers(i))) stop("qualification", `This shift needs ${q}, and theirs is missing, not checked, or runs out first.`);
+    if (licensable(site)) {
+      const licences = of("licence").filter((l) => l.title.startsWith("SIA ")), wanted = site.licenceType, right = licences.filter((l) => !wanted || l.title === wanted);
+      if (!right.some(covers)) { if (licences.length || wanted) stop("licence", wanted && !right.length ? `This site needs ${wanted}, and they do not have it on file.` : "Their SIA licence is not checked, or runs out before the shift ends."); else warn("licence", "No SIA licence is on file for them."); }
+    }
+    for (const q of [...qualifications, ...(site.requiredTraining ?? [])]) if (!f.items.some((i) => ["training", "licence"].includes(i.kind) && i.title.toLowerCase() === q.toLowerCase() && covers(i))) stop("qualification", `This ${qualifications.includes(q) ? "shift" : "site"} needs ${q}, and theirs is missing, not checked, or runs out first.`);
     const rights = of("right-to-work").filter((r) => r.status !== "withdrawn");
     if (!rights.length) warn("right-to-work", "No right-to-work check is on file for them.");
     else if (!rights.some(covers)) stop("right-to-work", "Their right-to-work check is not complete, or runs out before the shift ends.");
     else {
       const limits = rights.filter(covers).map((r) => Number(r.data.weeklyLimit ?? 0)), limit = limits.some((n) => !n) ? 0 : Math.max(...limits);
-      const monday = fromLondon(addDays(day, -((new Date(day).getUTCDay() + 6) % 7)), "00:00");
-      if (limit && weekHours([...others, c], monday) > limit) stop("permitted-hours", `This takes them over the ${limit} hours a week their right to work allows.`);
+      if (limit && weekHoursWithShift > limit) stop("permitted-hours", `This takes them over the ${limit} hours a week their right to work allows.`);
     }
-    if (of("screening").some((x) => x.status === "refused")) stop("screening", "They were not cleared by screening.");
-    if (site.inductionRequired && !of("induction").some((i) => i.siteId === c.siteId && covers(i))) warn("induction", "They have not had an induction for this site.");
+    const screening = of("screening");
+    if (screening.some((x) => x.status === "refused")) stop("screening", "They were not cleared by screening.");
+    const conditional = screening.filter((x) => x.status === "conditional");
+    if (conditional.length && !screening.some((x) => ["cleared", "limited"].includes(x.status) && covers(x))) {
+      if (!conditional.some(covers)) stop("conditional", "Their conditional deployment has ended, and screening has not been finished.");
+      else if (site.noConditional) stop("conditional", "This site does not accept anyone on conditional deployment.");
+    }
+    if (site.inductionRequired && !of("induction").some((i) => i.siteId === siteId && covers(i))) warn("induction", "They have not had an induction for this site.");
   }
+  return out;
+}
+
+/**
+ * Things a manager should know that never stop a shift and need no reason: blue for conditions someone works under, amber for papers that
+ * run out soon or a check that is due. The rota shows them as colours before anyone is assigned.
+ */
+export type Note = { rule: string; message: string; tone: "amber" | "blue" };
+export function notesFor(f: Pick<PersonFacts, "items">, siteId: string, site: SiteFacts, day: string, rules: Rules, soonDays = 30): Note[] {
+  const out: Note[] = [], soon = addDays(day, soonDays), of = (kind: string) => f.items.filter((i) => i.kind === kind);
+  if (rules.people) for (const r of of("restriction").filter((x) => x.status === "active" && (!x.expires || x.expires >= day))) {
+    const type = String(r.data.type ?? "Cannot work at this site");
+    if (["Must work with a supervisor", "No access to sensitive areas"].includes(type) || (type === "Cannot work alone" && !site.loneWorking)) out.push({ rule: "condition", message: `${type}.`, tone: "blue" });
+  }
+  if (!rules.compliance) return out;
+  const screening = of("screening");
+  const cond = screening.find((x) => x.status === "conditional" && (!x.expires || x.expires >= day));
+  if (cond && !screening.some((x) => ["cleared", "limited"].includes(x.status))) out.push({ rule: "conditional", message: `On conditional deployment until ${cond.expires ?? "screening ends"}${cond.data.conditions ? `: ${String(cond.data.conditions)}` : ""}.`, tone: "blue" });
+  const limited = screening.find((x) => x.status === "limited" && x.data.conditions);
+  if (limited) out.push({ rule: "condition", message: `Cleared with limits: ${String(limited.data.conditions)}`, tone: "blue" });
+  if (screening.length && screening.every((x) => x.status === "open")) out.push({ rule: "screening-open", message: "Screening is still in progress.", tone: "amber" });
+  const names: Record<string, string> = { licence: "SIA licence", "right-to-work": "right-to-work permission", training: "training", induction: "site induction", screening: "screening" };
+  for (const i of f.items.filter((x) => names[x.kind] && ["valid", "cleared", "limited"].includes(x.status) && x.expires && x.expires >= day && x.expires <= soon && (x.kind !== "induction" || x.siteId === siteId) && (x.kind !== "licence" || x.title.startsWith("SIA ")))) {
+    out.push({ rule: "expiring", message: `Their ${i.kind === "training" ? i.title : names[i.kind]} runs out on ${i.expires}.`, tone: "amber" });
+  }
+  if (rules.recheckDays && licensable(site)) for (const l of of("licence").filter((x) => x.title.startsWith("SIA ") && x.status === "valid" && x.checked)) if (Date.parse(day) - Date.parse(String(l.checked).slice(0, 10)) > rules.recheckDays * 86_400_000) out.push({ rule: "licence-recheck", message: `Their ${l.title} licence has not been checked on the SIA register since ${String(l.checked).slice(0, 10)}.`, tone: "amber" });
   return out;
 }
 

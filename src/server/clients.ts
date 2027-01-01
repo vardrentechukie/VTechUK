@@ -116,7 +116,7 @@ export async function withClient<T>(work: (db: PoolClient, c: ClientSession) => 
 export const clientHome = (q: { site?: string; from: string; to: string }) => withClient(async (db, c) => {
   const site = c.sites.find((s) => s.id === q.site) ?? c.sites[0], report = site ? await siteReport(db, site.id, q.from, q.to) : null;
   if (site) await writeAudit(db, c.org, null, "client_login.viewed", { type: "site", id: site.id }, { login: c.userId, from: q.from, to: q.to });
-  return { c, site, report, proof: site ? await clientProof(db, c, site.id, q.from, q.to) : null, incidents: site ? await clientIncidents(db, site.id, q.from, q.to) : [], invoices: c.seeInvoices ? await clientInvoices(db, c.clientId) : null };
+  return { c, site, report, proof: site ? await clientProof(db, c, site.id, q.from, q.to) : null, incidents: site ? await clientIncidents(db, site.id, q.from, q.to) : [], invoices: c.seeInvoices ? await clientInvoices(db, c.clientId) : null, staff: site && c.settings.clientSeesCompliance === true ? await clientStaff(db, site.id, q.from, q.to) : null };
 });
 export type ClientProof = {
   contracted: number; delivered: number; patrols: { done: number; missed: number; recentMissed: { start: Date; end: Date; round: string }[] };
@@ -152,4 +152,20 @@ export async function closeClient(): Promise<void> {
   const [org, secret] = ((await cookies()).get(cookieName)?.value ?? "").split(".");
   if (secret && z.uuid().safeParse(org).success) await withTenant(org, (db) => db.query("delete from client_sessions where token_hash = $1", [hash(secret)]));
   (await cookies()).set(cookieName, "", { httpOnly: true, sameSite: "lax", secure: live, path: "/", maxAge: 0 });
+}
+
+/**
+ * Compliance evidence for the client, if the company shares it: everyone who worked at the site in the period or is booked in the next
+ * fortnight, with their licence, screening and induction in a word each. Names are shortened; no documents, dates of birth or addresses.
+ */
+export type ClientStaff = { name: string; licence: string; licenceTo: string | null; screening: string; induction: string }[];
+async function clientStaff(db: PoolClient, siteId: string, from: string, to: string): Promise<ClientStaff> {
+  const rows = (await db.query(`select x.first_name, x.last_name, x.display_name,
+      (select i.title from items i where i.person_id = x.id and i.kind = 'licence' and i.title like 'SIA %' and i.status = 'valid' and (i.expires_on is null or i.expires_on >= current_date) order by i.expires_on desc nulls first limit 1) as licence,
+      (select to_char(max(i.expires_on), 'YYYY-MM-DD') from items i where i.person_id = x.id and i.kind = 'licence' and i.title like 'SIA %' and i.status = 'valid') as licence_to,
+      (select case when bool_or(i.status = 'cleared') then 'Cleared' when bool_or(i.status = 'limited') then 'Cleared' when bool_or(i.status = 'conditional' and (i.expires_on is null or i.expires_on >= current_date)) then 'Conditional, checks finishing' else 'Not cleared' end from items i where i.person_id = x.id and i.kind = 'screening') as screening,
+      (select case when count(*) > 0 then 'Done' end from items i where i.person_id = x.id and i.kind = 'induction' and i.site_id = $1 and i.status = 'valid') as induction
+    from people x where x.id in (select person_id from shifts where site_id = $1 and person_id is not null and status not in ('cancelled', 'draft') and ((starts_at >= $2 and starts_at < $3) or (starts_at between now() and now() + interval '14 days')))
+    order by x.display_name limit 200`, [siteId, fromLondon(from, "00:00"), fromLondon(addDays(to, 1), "00:00")])).rows;
+  return rows.map((r) => ({ name: `${r.first_name || String(r.display_name).split(" ")[0]} ${(r.last_name || String(r.display_name).split(" ").slice(-1)[0]).charAt(0)}.`, licence: r.licence ? String(r.licence).replace(/^SIA /, "") : "None on file", licenceTo: r.licence ? r.licence_to : null, screening: r.screening ?? "Not cleared", induction: r.induction ?? "Not recorded" }));
 }

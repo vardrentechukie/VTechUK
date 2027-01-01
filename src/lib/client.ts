@@ -26,8 +26,9 @@ export async function sha256(file: Blob): Promise<string> {
 }
 export type Sending = { id: string; filename: string; mime: string; size: number; sha256: string };
 /** Declares a file, sends it straight to storage, then asks the server to check it against the fingerprint. */
-export async function sendFile(kind: "evidence" | "document" | "attachment", target: string, file: Blob, meta: Sending, parentId?: string): Promise<Reply> {
-  const begun = await act<{ done?: boolean; upload?: { url: string; headers: Record<string, string> } }>(kind === "attachment" ? "chat.file" : `${kind}.begin`, { ...meta, ...(kind === "evidence" ? { recordId: target, parentId } : kind === "attachment" ? { channelId: target } : { documentId: target }) });
+export async function sendFile(kind: "evidence" | "document" | "attachment" | "vetting", target: string, file: Blob, meta: Sending, parentId?: string): Promise<Reply> {
+  // For vetting files, parentId carries the kind of document.
+  const begun = await act<{ done?: boolean; upload?: { url: string; headers: Record<string, string> } }>(kind === "attachment" ? "chat.file" : kind === "vetting" ? "vetting.file" : `${kind}.begin`, { ...meta, ...(kind === "evidence" ? { recordId: target, parentId } : kind === "attachment" ? { channelId: target } : kind === "vetting" ? { personId: target, docType: parentId } : { documentId: target }) });
   if (!begun.ok) return begun;
   if (begun.data.upload) {
     try {

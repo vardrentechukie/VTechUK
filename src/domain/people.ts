@@ -36,8 +36,8 @@ export function onboarding(p: Progress, today: string): Step[] {
   if (!p.every) add("sites", "Sites they work at", p.sites.length ? "done" : "todo", p.sites.length ? "" : "The rota refuses a site that is not on their profile", true);
   if (p.modules.compliance) {
     add("right-to-work", "Right to work", paper(of("right-to-work")), "", true);
-    const sia = of("licence").filter((x) => x.title.startsWith("SIA ")), wanted = [...new Set(p.sites.map((s) => s.licenceType).filter(Boolean))];
-    if (!p.guards && !sia.length) { /* nothing to chase */ }
+    const sia = of("licence").filter((x) => x.title.startsWith("SIA ")), wanted = [...new Set(p.sites.map((s) => s.licenceType).filter((t) => t && t !== "none"))];
+    if ((!p.guards && !sia.length) || (p.sites.length && p.sites.every((s) => s.licenceType === "none") && !sia.length)) { /* nothing to chase */ }
     else if (wanted.length) for (const w of wanted) add(`licence-${w}`, w, paper(sia.filter((x) => x.title === w)), "", true); else add("licence", "SIA licence", paper(sia), "", true);
     const vetting = of("screening"); add("screening", "Vetting", vetting.some((x) => x.status === "refused") ? "expired" : vetting.some((x) => x.status === "limited") ? "done" : paper(vetting, "cleared"), vetting.some((x) => x.status === "refused") ? "Not cleared" : vetting.some((x) => x.status === "limited") ? "Cleared with limits" : vetting.some((x) => x.status === "open") ? "In progress" : "");
     if (p.guards) for (const s of p.sites.filter((x) => x.inductionRequired)) add(`induction-${s.id}`, `Induction at ${s.name}`, paper(of("induction").filter((x) => x.siteId === s.id)), "", true);

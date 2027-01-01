@@ -804,3 +804,27 @@ body { background: var(--desk); }
 .roundbtn.plus svg { width: 22px; height: 22px; } .roundbtn.plus:hover { background: #fff16a; } .roundbtn.plus:focus-visible { outline: 2px solid #000; outline-offset: 3px; }
 .msg-title { align-items: center; } .msg-title h1 { margin: 0; }
 .roundbtn.plus.back { background: var(--raised); box-shadow: 0 6px 16px -10px rgb(20 22 40 / 0.35); }
+
+/* Workforce passport: blue means can work, under conditions. */
+:root { --cond: #e7effd; --cond-foreground: #1f4fb8; }
+.state.cond { background: var(--cond); color: var(--cond-foreground); }
+.fit-cond { box-shadow: inset 0 0 0 2.5px var(--cond-foreground); } td.fit-cond { background: var(--cond); }
+.slot.fit-cond::after { font-size: 11.5px; font-weight: 650; content: "With conditions"; } .slot.fit-cond small { display: none; }
+.conflicts li.info { color: inherit; }
+.passport { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px 24px; }
+.passport dt { font-size: 12.5px; color: var(--text-secondary); margin-bottom: 2px; }
+.passport dd { margin: 0; font-weight: 600; }
+.pstatus { display: flex; gap: 14px; align-items: flex-start; padding: 16px 18px; border-radius: 16px; border: 1px solid var(--line); }
+.pstatus.good { background: var(--success-subtle); } .pstatus.warn { background: var(--warning-subtle); } .pstatus.bad { background: #fdecea; } .pstatus.cond { background: var(--cond); }
+.pstatus strong { display: block; font-size: 18px; }
+.timeline { list-style: none; margin: 0; padding: 0; }
+.timeline > li { position: relative; padding: 0 0 18px 34px; }
+.timeline > li::before { content: ""; position: absolute; left: 10px; top: 22px; bottom: 0; width: 2px; background: var(--line); }
+.timeline > li:last-child::before { display: none; }
+.timeline .dot { position: absolute; left: 0; top: 2px; width: 22px; height: 22px; border-radius: 99px; display: grid; place-items: center; font-size: 12px; font-weight: 700; background: var(--neutral-subtle); color: var(--neutral-subtle-foreground); }
+.timeline .done .dot { background: var(--success-subtle-foreground); color: #fff; } .timeline .waiting .dot { background: var(--warning-subtle-foreground); color: #fff; } .timeline .blocked .dot { background: var(--critical); color: #fff; } .timeline .not_needed .dot { opacity: .5; }
+.timeline .late { color: var(--critical); font-weight: 600; }
+.heat td.h0 { background: transparent; } .heat td.h1 { background: var(--warning-subtle); } .heat td.h2 { background: #f8d4cf; } .heat td { text-align: center; }
+.bars { display: flex; align-items: flex-end; gap: 4px; height: 90px; } .bars span { flex: 1; background: var(--text-primary); border-radius: 4px 4px 0 0; min-height: 2px; } .bars span.zero { background: var(--line); }
+.drill { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } .drill .arrow { color: var(--text-secondary); }
+@media print { .timeline > li { break-inside: avoid; } }

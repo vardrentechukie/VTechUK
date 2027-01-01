@@ -8,7 +8,7 @@ import { acceptedTime } from "@/domain/record-input";
 import { distanceText } from "@/domain/patrol";
 import { current, roundOf, windows } from "@/domain/patrol-rounds";
 import { action, inTenant, writeAudit } from "./action";
-import { checkPeople, type Conflict } from "./eligibility";
+import { checkPeopleNoted, type Conflict } from "./eligibility";
 import { HttpError, notFoundError, refuse } from "./errors";
 import { notify, peopleCovering } from "./notify";
 import { need, type Principal } from "./principal";
@@ -102,9 +102,9 @@ export const findCover = (p: Principal, id: string) => inTenant(p, async ({ db }
   const s = (await db.query("select * from shifts where id = $1", [id])).rows[0];
   if (!s || !p.siteIds.includes(s.site_id)) throw notFoundError("That shift");
   const people = (await db.query("select x.id, x.display_name as name, (select i.title from items i where i.kind = 'availability' and i.person_id = x.id and i.status = 'active' order by i.updated_at desc limit 1) as availability from people x where x.active and x.role = 'officer' and $1 = any(x.site_ids) and x.id is distinct from $2 order by x.display_name", [s.site_id, s.person_id])).rows as { id: string; name: string; availability: string | null }[];
-  const found = await checkPeople(db, people.map((x) => x.id), { siteId: s.site_id, start: s.starts_at, end: s.ends_at, breakMinutes: s.break_minutes, qualifications: s.qualifications, except: [id] }, rules(p));
+  const found = await checkPeopleNoted(db, people.map((x) => x.id), { siteId: s.site_id, start: s.starts_at, end: s.ends_at, breakMinutes: s.break_minutes, qualifications: s.qualifications, except: [id] }, rules(p));
   const rank = (list: Conflict[]) => (list.some((c) => c.blocking) ? 100 : list.length);
-  return people.map((x) => ({ ...x, problems: found.get(x.id) ?? [] })).sort((a, b) => rank(a.problems) - rank(b.problems));
+  return people.map((x) => ({ ...x, problems: found.get(x.id)?.conflicts ?? [], notes: found.get(x.id)?.notes ?? [] })).sort((a, b) => rank(a.problems) - rank(b.problems) || a.notes.length - b.notes.length);
 });
 /** Published instructions for this site, or for everyone, that must be signed before a shift starts and that this person has not signed. */
 export async function unsignedBeforeBooking(db: PoolClient, p: Principal, siteId: string): Promise<{ id: string; title: string }[]> {
@@ -117,7 +117,7 @@ export type Ready = { id: string; name: string; site: string; status: string; li
 export const readiness = (p: Principal) => inTenant(p, async ({ db }): Promise<Ready[]> => {
   need(p, "compliance.manage", "compliance");
   const day = localParts(new Date()).date, state = (kind: string, extra = "") => `(select case when bool_or(i.status in ('valid', 'cleared') and (i.expires_on is null or i.expires_on >= $3::date)) then 'good' when bool_or(i.status = 'limited' and (i.expires_on is null or i.expires_on >= $3::date)) then 'limited' when count(*) > 0 then 'bad' end from items i where i.kind = '${kind}' and i.person_id = h.person_id and i.status <> 'withdrawn' ${extra})`;
-  return (await db.query(`select h.id, x.display_name as name, s.name as site, h.status, ${state("licence", "and i.title like 'SIA %' and (s.licence_type = '' or i.title = s.licence_type)")} as licence, ${state("right-to-work")} as "rightToWork", ${state("screening")} as screening, case when s.induction_required then coalesce(${state("induction", "and i.site_id = h.site_id")}, 'none') else 'not needed' end as induction
+  return (await db.query(`select h.id, x.display_name as name, s.name as site, h.status, case when s.licence_type = 'none' then 'not needed' else ${state("licence", "and i.title like 'SIA %' and (s.licence_type = '' or i.title = s.licence_type)")} end as licence, ${state("right-to-work")} as "rightToWork", ${state("screening")} as screening, case when s.induction_required then coalesce(${state("induction", "and i.site_id = h.site_id")}, 'none') else 'not needed' end as induction
     from shifts h join people x on x.id = h.person_id join sites s on s.id = h.site_id where h.starts_at < $2 and h.ends_at > $1 and h.status not in ('draft', 'cancelled', 'missed') and h.site_id = any($4::uuid[]) order by s.name, x.display_name`, [fromLondon(day, "00:00"), fromLondon(addDays(day, 1), "00:00"), day, p.siteIds])).rows;
 });
 

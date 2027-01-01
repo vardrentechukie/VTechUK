@@ -14,14 +14,17 @@ import { companyAddress, sharedRoot } from "@/server/passkey-place";
 import { Companies } from "@/components/companies";
 import { listItems } from "@/server/registers";
 import { myLeave } from "@/server/people";
+import { myPassport } from "@/server/vetting";
+import { passportStatuses } from "@/domain/passport";
 export default async function Me() {
   const p = await signedIn();
   const kinds = registerKinds.filter((k) => k.self && k.id !== "task" && (!k.module || p.has(k.module)));
   const [notes, docs, pay, ...lists] = await Promise.all([myNotes(p), listDocuments(p), p.has("payroll") ? myStatements(p) : [], ...kinds.map((k) => listItems(p, k.id, { mine: true }))]);
-  const [address, root, leave, quietHours] = await Promise.all([companyAddress(), sharedRoot(), p.has("people") ? myLeave(p) : null, myQuiet(p)]);
+  const [address, root, leave, quietHours, passport] = await Promise.all([companyAddress(), sharedRoot(), p.has("people") ? myLeave(p) : null, myQuiet(p), myPassport(p)]);
   const h = (n: number) => `${Number.isInteger(n) ? n : n.toFixed(1)} ${n === 1 ? "hour" : "hours"}`;
   const toSign = docs.filter((d) => d.status === "published" && d.needs_signature && !d.signed);
   return <><div className="row between"><h1>{p.name}</h1><SignOut person={p.id} /></div>
+    {passport && <section className={`pstatus ${passportStatuses[passport.status].tone}`} aria-label="Your workforce passport"><div><span className="small muted">Your workforce passport</span><strong>{passportStatuses[passport.status].label}</strong>{passport.reasons.length > 0 && <ul className="small" style={{ margin: "6px 0 0", paddingLeft: 18 }}>{passport.reasons.map((r) => <li key={r}>{r}</li>)}</ul>}{passport.roles.length > 0 && <p className="small" style={{ marginTop: 6 }}>You can work as: {passport.roles.join(", ")}.</p>}{passport.nextReview && <p className="small">Next thing to renew: {dateText(passport.nextReview)}.</p>}{passport.waitingOnYou && <p className="small"><strong>Your vetting page is waiting for you.</strong> Use the link in the email we sent.</p>}</div></section>}
     <details className="panel"><summary>Quiet hours for routine alerts</summary><p className="small muted">Routine alerts wait until your quiet hours end. Anything urgent, and anything while you are on shift, still comes through.</p><ActionForm target={{ action: "me.quiet" }} submit="Save" fields={[{ name: "from", label: "From", type: "time", value: quietHours.qf?.slice(0, 5) ?? "" }, { name: "to", label: "Until", type: "time", value: quietHours.qt?.slice(0, 5) ?? "" }]} /></details>
     {toSign.length > 0 && <section className="panel m-lilac tint stack"><h2>To read and sign</h2>{toSign.map((d) => <a key={d.id} className="strong" href={`/field/documents/${d.id}`}>{d.title}</a>)}</section>}
     <section className="panel flush"><h2>Notifications</h2>{process.env.VAPID_PUBLIC_KEY && <div style={{ padding: "0 20px 12px" }}><PushButton publicKey={process.env.VAPID_PUBLIC_KEY} /></div>}<Notes notes={notes.slice(0, 12)} /></section>

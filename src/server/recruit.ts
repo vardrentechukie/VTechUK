@@ -75,10 +75,8 @@ async function mailReferee(db: PoolClient, org: string, to: string, referee: str
     text: `${person} has applied to work for ${company} and gave your name as a referee.\n\nThe form takes about three minutes. It asks you to confirm when they worked with you and in what role. The link works once and for 30 days.\n\nIf you did not expect this, you can ignore this email.`, action: "Give the reference", link: url })]);
 }
 
-/** Emails the referee a secure link to a short form. The person asking must cover reference checks; it can be sent again, which stops the old link. */
-const send = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id }) => {
-  need(p, "compliance.manage", "compliance");
-  if ((await visibleItem(db, p, id)).kind.id !== "reference") throw new HttpError(404, "That reference was not found");
+/** Emails the referee a secure link to a short form. Sending again stops the old link. Used by the office, and by the candidate's vetting page. */
+export async function requestReference(db: PoolClient, org: string, company: string, id: string, askedBy: string | null): Promise<void> {
   const r = (await db.query("select i.id, i.status, i.data, i.person_id, x.display_name as person from items i join people x on x.id = i.person_id where i.id = $1 and i.kind = 'reference' for update of i", [id])).rows[0];
   if (!r) throw new HttpError(404, "That reference was not found");
   if (!["to_request", "requested"].includes(r.status)) throw new HttpError(409, "That reference has already been answered");
@@ -86,9 +84,17 @@ const send = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id })
   if (!z.email().safeParse(email).success) throw new HttpError(400, "Add the referee's email address first");
   const secret = randomBytes(24).toString("base64url");
   await db.query("update reference_requests set expires_at = now() where item_id = $1 and answered_at is null", [id]);
-  await db.query("insert into reference_requests (item_id, person_id, token_hash, asked_by, expires_at) values ($1, $2, $3, $4, now() + interval '30 days')", [id, r.person_id, hash(secret), p.id]);
-  await db.query("update items set status = 'requested', version = version + 1, updated_at = now() where id = $1", [id]);
-  await mailReferee(db, p.organisationId, email, String(r.data.referee ?? ""), r.person, p.organisationName, link(p.organisationId, secret, process.env.PUBLIC_URL ?? ""), false);
+  await db.query("insert into reference_requests (item_id, person_id, token_hash, asked_by, expires_at) values ($1, $2, $3, $4, now() + interval '30 days')", [id, r.person_id, hash(secret), askedBy]);
+  if (r.status !== "requested") {
+    await db.query("update items set status = 'requested', version = version + 1, updated_at = now() where id = $1", [id]);
+    await db.query("insert into item_versions (organisation_id, item_id, version, title, data, status, changed_by, reason) select organisation_id, id, version, title, data, status, $2, 'Reference requested' from items where id = $1", [id, askedBy]);
+  }
+  await mailReferee(db, org, email, String(r.data.referee ?? ""), r.person, company, link(org, secret, process.env.PUBLIC_URL ?? ""), false);
+}
+const send = action(z.object({ id: z.uuid() }), async ({ p, db, audit }, { id }) => {
+  need(p, "compliance.manage", "compliance");
+  if ((await visibleItem(db, p, id)).kind.id !== "reference") throw new HttpError(404, "That reference was not found");
+  await requestReference(db, p.organisationId, p.organisationName, id, p.id);
   await audit("reference.requested", { type: "item", id });
   return { sent: true };
 });

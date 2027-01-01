@@ -20,7 +20,7 @@ export type GridRow = {
 export type GridFoot = { label: string; cells: { text: string; tone?: "good" | "bad" | "" }[] };
 type Opened = { draft: Draft; reply: Extract<Reply, { ok: false }> | null; cell?: Cell };
 
-type Fit = { level: "good" | "warn" | "stop"; why: string };
+type Fit = { level: "good" | "warn" | "stop" | "cond"; why: string };
 /** Something being dragged, or picked up from the tray with a press so that nobody needs a mouse to do the same. */
 type Carry = { kind: "shift" | "person" | "site" | "type"; id: string; name: string; held?: boolean };
 type Ask = { title: string; text: string; ways: { label: string; go: () => void }[] };
@@ -135,7 +135,7 @@ export function RotaGrid({ days, rows: all, cells, by, choices, manage, foot = [
 
 /** What can be dragged onto the rota: people when it is shown by site, sites when it is shown by person, and saved shifts in both. */
 function Tray({ by, choices, cells, carry, fits, lift, end, hold, give }: { by: "person" | "site"; choices: EditorChoices; cells: Cell[]; carry: Carry | null; /** While a shift is lifted: who could take it. */ fits: Record<string, Fit>; lift: (e: DragEvent, c: Carry) => void; end: () => void; hold: (c: Carry) => void; give: (c: Carry) => void }) {
-  const [types, setTypes] = useState(false), [find, setFind] = useState(""), [over, setOver] = useState(""), shift = carry?.kind === "shift", rank = { good: 0, warn: 1, stop: 2 }, main = by === "site" ? "People" : "Sites";
+  const [types, setTypes] = useState(false), [find, setFind] = useState(""), [over, setOver] = useState(""), shift = carry?.kind === "shift", rank = { good: 0, cond: 1, warn: 2, stop: 3 }, main = by === "site" ? "People" : "Sites";
   const hours = (id: string) => Math.round(cells.filter((s) => s.personId === id && s.status !== "cancelled").reduce((n, s) => n + paidMinutes({ ...span(s.date, s.start, s.end), breakMinutes: s.breakMinutes }), 0) / 6) / 10;
   const items: { c: Carry; note: string; fit?: Fit }[] = types ? choices.templates.map((t) => ({ c: { kind: "type", id: t.id, name: t.name }, note: `${t.start} to ${t.end}` })) : by === "site" ? choices.people.map((x) => ({ c: { kind: "person" as const, id: x.id, name: x.name }, note: `${hours(x.id)} hours this week${x.team ? `, ${x.team}` : ""}`, fit: shift ? fits[x.id] : undefined })).sort((a, b) => (a.fit ? rank[a.fit.level] : 0) - (b.fit ? rank[b.fit.level] : 0)) : choices.sites.map((s) => ({ c: { kind: "site", id: s.id, name: s.name }, note: `${cells.filter((x) => x.siteId === s.id && !x.personId && ["draft", "scheduled"].includes(x.status)).length} open` }));
   const seen = items.filter((i) => i.c.name.toLowerCase().includes(find.trim().toLowerCase())), Icon = types ? CalendarClock : by === "site" ? GripVertical : MapPin;
