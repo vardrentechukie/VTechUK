@@ -3,7 +3,9 @@ import { sweepScans } from "./scan";
 import { chaseVetting, sweepVettingScans } from "./vetting";
 import type { PoolClient } from "pg";
 import { appPool, withTenant } from "./db";
-import { remindIncidentActions, sweepIncidentRules } from "./incidents";
+import { remindIncidentActions, remindRiddor, sweepIncidentRules } from "./incidents";
+import { chaseFacilities, sweepPermits } from "./fm";
+import { reviewTwelveWeeks } from "./people";
 import { remindLicences } from "./licences";
 import { sendOutbox } from "./outbox";
 import { sweepIntegrity } from "./packs";
@@ -20,7 +22,7 @@ type Work = (db: PoolClient, org: string) => Promise<Record<string, number>>;
 export const jobs: Record<string, (org: string) => Promise<Record<string, number>>> = {
   /** Every minute: people's safety first, then sending what that produced. */
   minute: async (org) => {
-    const work: Work = async (db) => ({ ...(await sweepLoneWorkers(db, org)), missedShifts: await sweepMissedShifts(db, org), unfinishedShifts: await sweepUnfinishedShifts(db, org), missedPatrols: await sweepPatrolRounds(db, org), filesChecked: await sweepScans(db), vettingFilesChecked: await sweepVettingScans(db), incidentRules: await sweepIncidentRules(db, org) });
+    const work: Work = async (db) => ({ ...(await sweepLoneWorkers(db, org)), missedShifts: await sweepMissedShifts(db, org), unfinishedShifts: await sweepUnfinishedShifts(db, org), missedPatrols: await sweepPatrolRounds(db, org), filesChecked: await sweepScans(db), vettingFilesChecked: await sweepVettingScans(db), incidentRules: await sweepIncidentRules(db, org), permitsOverrunning: await sweepPermits(db, org) });
     return { ...(await withTenant(org, (db) => work(db, org))), ...(await sendOutbox(org)) };
   },
   /** Every night: stored evidence against its fingerprints. */
@@ -29,7 +31,7 @@ export const jobs: Record<string, (org: string) => Promise<Record<string, number
   daily: async (org) => ({ ...(await withTenant(org, async (db) => {
     // Messages that never went out can be tried again for a week. After that their contents are cleared.
     await db.query("update outbox set payload = '{}'::jsonb where status = 'failed' and created_at < now() - interval '7 days'");
-    return { ...(await sweepExpiries(db, org)), reports: await prepareReports(db, org), rota: await extendStanding(db, org), licencesDue: await remindLicences(db, org), incidentActions: await remindIncidentActions(db, org), referenceReminders: await remindReferences(db, org), ...(await chaseVetting(db, org)) };
+    return { ...(await sweepExpiries(db, org)), reports: await prepareReports(db, org), rota: await extendStanding(db, org), licencesDue: await remindLicences(db, org), incidentActions: await remindIncidentActions(db, org), referenceReminders: await remindReferences(db, org), ...(await chaseVetting(db, org)), ...(await chaseFacilities(db, org)), riddorReminders: await remindRiddor(db, org), hoursToReview: await reviewTwelveWeeks(db, org) };
   })), /* On its own, so that a problem deleting can never undo the morning's work. */ deleted: await withTenant(org, (db) => applyRetention(db, org)) }),
 };
 

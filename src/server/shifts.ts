@@ -1,4 +1,5 @@
 import "server-only";
+import { raiseWorkOrder } from "./fm";
 import { randomInt, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -129,7 +130,9 @@ const scan = action(z.object({ id: z.uuid(), checkpointId: z.uuid(), code: z.str
   if (c.data.code && String(c.data.code).trim().toLowerCase() !== i.code.toLowerCase()) throw new HttpError(409, "That code does not match this checkpoint");
   await db.query("insert into patrol_scans (id, organisation_id, checkpoint_id, site_id, person_id, scanned_at, answers, method) values ($1, $2, $3, $4, $5, $6, $7, $8)", [i.id, p.organisationId, i.checkpointId, c.site_id, p.id, acceptedTime(i.at, new Date()), JSON.stringify(i.answers), i.method]);
   const wrong = i.answers.filter((a) => !a.yes);
-  if (wrong.length) { await createRecord(ctx, { id: randomUUID(), type: "form_submission", siteId: c.site_id, title: `Problem at ${c.title}`.slice(0, 160), body: [...wrong.map((a) => `${a.q} No.`), i.note].filter(Boolean).join("\n"), occurredAt: i.at }); await notify(db, p.organisationId, (await peopleCovering(db, c.site_id, ["supervisor"])).filter((x) => x !== p.id), { title: "A patrol found a problem", body: c.title, href: "/office/records?type=form_submission" }); }
+  if (wrong.length) { await createRecord(ctx, { id: randomUUID(), type: "form_submission", siteId: c.site_id, title: `Problem at ${c.title}`.slice(0, 160), body: [...wrong.map((a) => `${a.q} No.`), i.note].filter(Boolean).join("\n"), occurredAt: i.at }); await notify(db, p.organisationId, (await peopleCovering(db, c.site_id, ["supervisor"])).filter((x) => x !== p.id), { title: "A patrol found a problem", body: c.title, href: "/office/records?type=form_submission" });
+    // With facilities management on, a failed check is a fault to fix, not just a note: it opens a P2 work order against the asset tagged at that checkpoint, if any.
+    if (p.has("fm")) { const asset = c.data.assetTag ? (await db.query("select id from fm_assets where tag = $1 and site_id = $2", [String(c.data.assetTag).toUpperCase(), c.site_id])).rows[0]?.id ?? null : null; await raiseWorkOrder(db, p.organisationId, { siteId: c.site_id, assetId: asset, title: `Patrol fault at ${c.title}`, detail: [...wrong.map((a) => `${a.q} No.`), i.note].filter(Boolean).join("\n"), priority: "P2", source: "field_patrol", raisedBy: p.id }); } }
 });
 /** Gives every checkpoint at the person's sites that has no code a random one, ready to print. */
 const codes = action(z.object({}), async ({ p, db, audit }) => {

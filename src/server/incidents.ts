@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { roles } from "@/domain/access";
 import { flags, incidentKinds, kindIds, kindName, question, whole, type IncidentDetails, type IncidentKind, type IncidentType } from "@/domain/incident";
+import { riddorCategories, riddorDeadline } from "@/domain/security-laws";
 import { caseStages, connection, hseCheck, hseChoices, levels, matches, policeHow, policeStates, starterTypes, type CaseStage, type Level, type Rule } from "@/domain/incident-rules";
 import type { Letter } from "@/domain/letter";
 import { addDays, dateText, fromLondon, localParts } from "@/domain/time";
@@ -110,9 +111,26 @@ export async function remindIncidentActions(db: PoolClient, org: string): Promis
   return rows.length;
 }
 
+/**
+ * Each morning: incidents where someone was hurt and nobody has yet decided whether RIDDOR applies. Reminds the case owner (or the site's
+ * supervisors) three days before and on the day of the usual 10-day limit, and again on the 15-day limit for over-seven-day injuries.
+ */
+export async function remindRiddor(db: PoolClient, org: string): Promise<number> {
+  const day = today(), rows = (await db.query("select r.id, r.site_id, r.occurred_at, r.data, k.owner_id from incident_cases k join records r on r.id = k.record_id where k.closed_at is null and coalesce(k.hse->>'choice', '') = '' and r.occurred_at > now() - interval '20 days' and r.data ? 'details'")).rows;
+  let sent = 0;
+  for (const r of rows) {
+    const h = hseCheck(r.data.details, localParts(r.occurred_at).date);
+    if (!h || ![addDays(h.by, -3), h.by, h.later].includes(day)) continue;
+    const who = r.owner_id ? [r.owner_id] : await peopleCovering(db, r.site_id, ["supervisor", "administrator"]);
+    await notify(db, org, who, { title: day === h.later ? "Last day for an over-seven-day RIDDOR report" : `RIDDOR decision due ${day === h.by ? "today" : `by ${h.by}`}`, body: `${h.why} Decide whether the HSE has to be told.`, href: `/office/records/${r.id}` });
+    sent += 1;
+  }
+  return sent;
+}
+
 // ------------------------------------------------------------------------------------------------------------------ Follow-up
 export type Police = { state?: keyof typeof policeStates; force?: string; how?: keyof typeof policeHow; reference?: string; officer?: string; on?: string | null };
-export type Hse = { choice?: keyof typeof hseChoices; reference?: string; on?: string | null; why?: string; by?: string };
+export type Hse = { choice?: keyof typeof hseChoices; category?: string; due?: string; late?: boolean; reference?: string; on?: string | null; why?: string; by?: string };
 export type CaseRow = { record_id: string; stage: CaseStage; owner_id: string | null; owner: string | null; due_on: string | null; cause: string; outcome: string; lessons: string; police: Police; hse: Hse; opened_at: Date; closed_at: Date | null; version: number };
 export type ActionRow = { id: string; record_id: string; title: string; detail: string; person_id: string | null; person: string | null; due_on: string | null; status: "open" | "done" | "cancelled"; note: string; ended_at: Date | null; ended: string | null };
 const caseSql = "select k.*, to_char(k.due_on, 'YYYY-MM-DD') as due_on, o.display_name as owner from incident_cases k left join people o on o.id = k.owner_id";
@@ -182,11 +200,16 @@ const police = action(z.object({ id: z.uuid(), state: z.enum(keys(policeStates))
   await reviewed(ctx, id); past(v.on);
   await keep(ctx, id, "police", { ...v, how: v.how || undefined }, `Police: ${policeStates[v.state].toLowerCase()}`, [v.force, v.reference && `Reference ${v.reference}`, v.officer].filter(Boolean).join(", "));
 });
-const hse = action(z.object({ id: z.uuid(), choice: z.enum(keys(hseChoices), "Choose one"), reference: text(60), on: day, why: text(1000) }), async (ctx, { id, ...v }) => {
+const hse = action(z.object({ id: z.uuid(), choice: z.enum(keys(hseChoices), "Choose one"), category: z.preprocess((x) => (x === "" ? undefined : x), z.enum(keys(riddorCategories)).optional()), reference: text(60), on: day, why: text(1000) }), async (ctx, { id, ...v }) => {
   const r = await reviewed(ctx, id); past(v.on);
   if (v.choice === "not-needed" && v.why.length < 5) throw new HttpError(400, "Say how you decided", { issues: [{ path: "why", message: "Say how you decided" }] });
   if (v.choice === "reported" && !v.on) throw new HttpError(400, "Say when it was reported", { issues: [{ path: "on", message: "Say when it was reported" }] });
   if (v.on && v.on < localParts(r.occurred_at).date) throw new HttpError(400, "That is before the incident happened", { issues: [{ path: "on", message: "That is before it happened" }] });
+  // RIDDOR: the deadline comes from the category, worked out here. A report needs its F2508 reference and date, and the deadline is kept with the record.
+  if (v.choice === "reported" && !v.category) throw new HttpError(400, "Choose what kind of RIDDOR report it was", { issues: [{ path: "category", message: "Choose the kind of report" }] });
+  if (v.choice === "reported" && v.reference.length < 3) throw new HttpError(400, "Enter the HSE (F2508) reference", { issues: [{ path: "reference", message: "Enter the HSE reference" }] });
+  const deadline = v.category ? riddorDeadline(v.category, localParts(r.occurred_at).date) : null;
+  Object.assign(v, deadline ? { due: deadline.due, late: !!v.on && v.on > deadline.due } : {});
   await keep(ctx, id, "hse", { ...v, by: ctx.p.name }, hseChoices[v.choice], [v.reference && `Reference ${v.reference}`, v.why].filter(Boolean).join(". "));
 });
 

@@ -8,11 +8,14 @@ import { addDays, fromLondon, localParts } from "@/domain/time";
 import { leaveBalance, leaveYear, monthNumber } from "@/domain/leave";
 import { action, inTenant, type Ctx } from "./action";
 import { askClearance, endAccess, queueInvite, underLimit, update } from "./admin";
-import { HttpError, notFoundError } from "./errors";
+import { HttpError, notFoundError, refuse } from "./errors";
 import { invitation } from "./identity";
 import { rate } from "./payroll";
 import { need, needRecentSignIn, type Principal } from "./principal";
 import { registerActions } from "./registers";
+import { employmentTypes as engagements, twelveWeekReview } from "@/domain/security-laws";
+import { notify, peopleCovering } from "./notify";
+const keys = <T extends object>(o: T) => Object.keys(o) as [Extract<keyof T, string>, ...Extract<keyof T, string>[]];
 
 const today = () => localParts(new Date()).date;
 const wrong = (path: string, message: string, status: 400 | 409 = 400) => new HttpError(status, message, { issues: [{ path, message }] });
@@ -157,7 +160,19 @@ const note = action(z.object({ id: z.uuid(), body: z.string().trim().min(3, "Wri
   await db.query("insert into person_notes (organisation_id, person_id, body, written_by) values ($1, $2, $3, $4)", [p.organisationId, i.id, i.body, p.id]);
   await audit("person.note_added", { type: "person", id: i.id });
 });
-export const peopleActions = { "person.create": create, "person.details": saveDetails, "person.access": saveAccess, "person.stage": moveStage, "person.note": note };
+/**
+ * How they are engaged, the SIA overseas check, and the union rights notice. A personal-service-company worker and an unverified overseas
+ * check both stop security shifts in the rota. Nobody marks their own overseas check as verified.
+ */
+const engagement = action(z.object({ id: z.uuid(), engagedAs: z.enum(keys(engagements)), overseasCheck: z.enum(["none", "needs_check", "verified"]), unionNoticeGiven: z.boolean().default(false) }), async ({ p, db, audit }, i) => {
+  need(p, "workforce.manage");
+  const x = (await db.query(`select id, engaged_as, overseas_check, union_notice_at from people where ${reach} and id = $4 for update`, [...mine(p), i.id])).rows[0];
+  if (!x) throw notFoundError("That person");
+  if (i.overseasCheck === "verified" && x.overseas_check !== "verified") { need(p, "compliance.manage"); if (i.id === p.id) throw refuse("Someone else has to verify your own overseas check"); }
+  await db.query("update people set engaged_as = $2, overseas_check = $3, union_notice_at = case when $4 then coalesce(union_notice_at, now()) else union_notice_at end where id = $1", [i.id, i.engagedAs, i.overseasCheck, i.unionNoticeGiven]);
+  await audit("person.engagement_changed", { type: "person", id: i.id }, { before: { engagedAs: x.engaged_as, overseasCheck: x.overseas_check }, after: { engagedAs: i.engagedAs, overseasCheck: i.overseasCheck }, unionNotice: i.unionNoticeGiven && !x.union_notice_at ? "given" : undefined });
+});
+export const peopleActions = { "person.create": create, "person.details": saveDetails, "person.access": saveAccess, "person.stage": moveStage, "person.note": note, "person.engagement": engagement };
 
 // Reading ----------------------------------------------------------------------------------------------------------------------------------
 
@@ -189,10 +204,10 @@ export const directory = (p: Principal, f: Find) => inTenant(p, async ({ db }) =
   return { counts, teams, sees: sees !== null, people: rows.map((r): DirectoryRow => ({ ...r, missing: missing(sees?.get(r.id)?.steps ?? []), soon: sees?.get(r.id)?.soon ?? null })) };
 });
 
-export type PersonFile = Row & { first_name: string; last_name: string; preferred_name: string; phone: string; department: string; job_title: string; employee_no: string; team: string; employment_type: string; contract_hours: string | null; line_manager: string | null; manager_name: string | null; primary_site: string | null; starts_on: string | null; opted_out_on: string | null; sees_open: boolean; may_swap: boolean; mfa_required: boolean; joined: boolean; app: boolean; invited: boolean; last_sign_in: Date | null };
+export type PersonFile = Row & { engaged_as: string; overseas_check: string; union_notice_at: Date | null; first_name: string; last_name: string; preferred_name: string; phone: string; department: string; job_title: string; employee_no: string; team: string; employment_type: string; contract_hours: string | null; line_manager: string | null; manager_name: string | null; primary_site: string | null; starts_on: string | null; opted_out_on: string | null; sees_open: boolean; may_swap: boolean; mfa_required: boolean; joined: boolean; app: boolean; invited: boolean; last_sign_in: Date | null };
 export const personFile = (p: Principal, id: string) => inTenant(p, async ({ db }) => {
   if (!/^[0-9a-f-]{36}$/.test(id) || !(p.can("workforce.manage") || p.can("admin.manage"))) throw notFoundError("That person");
-  const x = (await db.query<PersonFile>(`select people.id, people.email, people.display_name, people.stage, people.role, people.version, people.capabilities, people.site_ids, people.active, first_name, last_name, preferred_name, phone, department, job_title, employee_no, team, employment_type, contract_hours, line_manager, primary_site, sees_open, may_swap, mfa_required,
+  const x = (await db.query<PersonFile>(`select people.id, people.email, people.display_name, people.stage, people.role, people.version, people.capabilities, people.site_ids, people.active, first_name, last_name, preferred_name, phone, department, job_title, employee_no, team, employment_type, engaged_as, overseas_check, union_notice_at, contract_hours, line_manager, primary_site, sees_open, may_swap, mfa_required,
       to_char(starts_on, 'YYYY-MM-DD') as starts_on, to_char(ends_on, 'YYYY-MM-DD') as ends_on, to_char(opted_out_on, 'YYYY-MM-DD') as opted_out_on, (select m.display_name from people m where m.id = people.line_manager) as manager_name,
       l.last_sign_in_at is not null as joined, l.totp_on_at is not null as app, l.last_sign_in_at as last_sign_in, exists (select 1 from sign_in_steps t where t.person_id = people.id and t.purpose = 'password' and t.expires_at > now()) as invited
     from people left join logins l on l.person_id = people.id where ${reach} and people.id = $4`, [...mine(p), id])).rows[0];
@@ -234,3 +249,20 @@ export const myLeave = (p: Principal) => inTenant(p, async ({ db }) => {
   const requests = (await db.query("select status, data->>'startDate' as \"startDate\", data->>'endDate' as \"endDate\", coalesce((data->>'hours')::numeric, 0)::float as hours from items where kind = 'leave' and person_id = $1 and data->>'leaveType' = 'Annual leave' and status in ('submitted', 'approved', 'paid')", [p.id])).rows.map((r) => ({ ...r, status: r.status === "paid" ? "approved" : r.status }));
   return leaveBalance({ year, label: year.label, weeklyHours: Number(x.contract_hours) || 0, employmentStart: x.starts_on, employmentEnd: x.ends_on, irregularHoursWorked: worked, requests });
 });
+
+/**
+ * Mondays: people whose last 12 weeks averaged well over their contracted hours. The Employment Rights Act 2025 will oblige offering
+ * guaranteed hours that reflect what is really worked; until the regulations are made this is only a prompt to review, and changes nothing.
+ */
+export async function reviewTwelveWeeks(db: PoolClient, org: string): Promise<number> {
+  const day = localParts(new Date()).date;
+  if (new Date(`${day}T12:00:00Z`).getUTCDay() !== 1) return 0;
+  const rows = (await db.query(`select p.id, p.display_name, p.contract_hours::float as contracted, array_agg(coalesce(w.hours, 0) order by g.week) as weeks
+    from people p cross join generate_series(date_trunc('week', now()) - interval '12 weeks', date_trunc('week', now()) - interval '1 week', interval '1 week') g(week)
+    left join lateral (select sum(extract(epoch from (least(s.ends_at, g.week + interval '1 week') - greatest(s.starts_at, g.week))) / 3600 - coalesce(s.break_minutes, 0) / 60.0)::float as hours from shifts s
+      where s.person_id = p.id and s.status in ('finished', 'approved', 'paid') and s.starts_at < g.week + interval '1 week' and s.ends_at > g.week) w on true
+    where p.active and p.stage = 'active' and p.contract_hours is not null group by p.id`)).rows;
+  const flagged = rows.map((r) => ({ ...r, review: twelveWeekReview(r.weeks.map(Number), Number(r.contracted)) })).filter((r) => r.review.flag);
+  if (flagged.length) await notify(db, org, await peopleCovering(db, null, ["administrator"]), { title: "Hours worth reviewing", body: `${flagged.length} ${flagged.length === 1 ? "person has" : "people have"} averaged at least 4 hours a week over their contract for 12 weeks: ${flagged.slice(0, 5).map((r) => `${r.display_name} (${r.review.average} against ${r.contracted})`).join(", ")}${flagged.length > 5 ? " and others" : ""}.`, href: "/office/people" });
+  return flagged.length;
+}

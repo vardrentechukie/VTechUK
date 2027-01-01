@@ -10,6 +10,7 @@ import { Faces, Panel, State, opts } from "@/components/ui";
 import { WeekBoard, weekStart } from "@/components/week-board";
 import { inTenant } from "@/server/action";
 import { signedIn } from "@/server/principal";
+import { livePermits } from "@/server/fm";
 import { findRecords, responseChoices, responsesTo, type RecordRow } from "@/server/records";
 import { findShifts, listCheckpoints } from "@/server/shifts";
 export const metadata: Metadata = { title: "Live board" };
@@ -18,9 +19,9 @@ export default async function Control() {
   const p = await signedIn();
   if (!p.can("live.read")) redirect("/");
   const now = new Date(), day = localParts(now).date, manage = p.can("live.manage"), monday = weekStart(day);
-  const [d, points] = await Promise.all([inTenant(p, async ({ db }) => ({
+  const [d, points, permits] = await Promise.all([inTenant(p, async ({ db }) => ({
     live: await findRecords(db, p, { types: ["lone_worker_check", "assistance_request"], statuses: ["active", "overdue"] }), incidents: (await findRecords(db, p, { types: ["incident"], statuses: ["pending"] })).sort((a, b) => rank[a.priority] - rank[b.priority] || a.occurred_at.getTime() - b.occurred_at.getTime()),
-    week: await findShifts(db, p, { from: fromLondon(monday, "00:00"), to: fromLondon(addDays(monday, 7), "00:00") }), log: await findRecords(db, p, { types: ["control_note", "handover"], limit: 12 }) })), listCheckpoints(p)]);
+    week: await findShifts(db, p, { from: fromLondon(monday, "00:00"), to: fromLondon(addDays(monday, 7), "00:00") }), log: await findRecords(db, p, { types: ["control_note", "handover"], limit: 12 }) })), listCheckpoints(p), livePermits(p)]);
   const help = d.live.filter((r) => r.type === "assistance_request").sort((a, b) => a.occurred_at.getTime() - b.occurred_at.getTime()), byDue = (a: RecordRow, b: RecordRow) => a.due_at!.getTime() - b.due_at!.getTime(), checks = d.live.filter((r) => r.type === "lone_worker_check"), late = checks.filter((r) => r.status === "overdue" || r.due_at! < now).sort(byDue), fine = checks.filter((r) => !late.includes(r)).sort(byDue);
   const incidents = d.incidents, critical = incidents.filter((r) => r.priority === "critical"), rest = incidents.filter((r) => r.priority !== "critical"), acts = help.length + late.length + critical.length, handover = d.log.find((r) => r.type === "handover" && r.status === "pending" && r.author_id !== p.id);
   const urgent = [...help, ...late, ...critical], { log, jobs } = await inTenant(p, ({ db }) => responsesTo(db, urgent.map((r) => r.id))), unanswered = urgent.filter((r) => !r.acknowledged_at).length;
@@ -45,6 +46,7 @@ export default async function Control() {
     <div className="lanes"><div className="stack">
       <Panel title="Working alone" flush>{fine.length ? <ul className="list">{fine.map((r) => <li key={r.id}><span><a className="strong" href={`/office/records/${r.id}`}>{r.author_name}</a><span className="small muted" style={{ display: "block" }}>{r.title}{r.site_name && `, ${r.site_name}`}</span></span><Countdown to={r.due_at!.toISOString()} /></li>)}</ul> : <p className="muted" style={{ padding: "0 20px 18px" }}>{late.length ? "Everyone else has finished." : "Nobody has check-ins running."}</p>}</Panel>
       <Panel title="Open incidents" flush>{rest.length ? <ul className="list">{rest.map((r) => <li key={r.id}><span><a className="strong" href={`/office/records/${r.id}`}>{r.title}</a><span className="small muted" style={{ display: "block" }}>{r.site_name ?? "No site"}, {r.author_name}. {spanText(now.getTime() - r.occurred_at.getTime())} ago</span></span>{r.priority === "high" && <State is="serious" />}</li>)}</ul> : <p className="muted" style={{ padding: "0 20px 18px" }}>None waiting for review.</p>}</Panel></div>
+      {p.has("fm") && <Panel title="Permits to work" flush>{permits.length ? <ul className="list">{permits.map((t) => <li key={t.id}><span><a className="strong" href={`/office/fm?tab=permits#${t.id}`}>{t.reference} {t.type}</a><span className="small muted" style={{ display: "block" }}>{[t.site, t.location, t.contractor].filter(Boolean).join(", ")}. {t.overdue ? `Should have finished at ${timeText(t.valid_until)}` : `Until ${timeText(t.valid_until)}`}</span></span><span className={`state ${t.overdue ? "bad" : "good"}`}>{t.overdue ? "Overrunning" : "Live"}</span></li>)}</ul> : <p className="muted" style={{ padding: "0 20px 18px" }}>No permits live.</p>}</Panel>}
       <Panel title="Patrol checkpoints" flush>{points.length ? <ul className="list">{points.map((c) => <li key={c.id}><span>{c.name}<span className="small muted" style={{ display: "block" }}>{c.site_name}</span></span><span className="small muted">{c.last_at ? `${spanText(now.getTime() - c.last_at.getTime())} ago` : "Not visited"}</span></li>)}</ul> : <p className="muted" style={{ padding: "0 20px 18px" }}>None set up yet.</p>}</Panel>
       <Panel title="Control log"><div className="stack"><ActionForm newId target={{ action: "record.create" }} extra={{ type: "control_note" }} submit="Add to log" saved="Added" fields={[{ name: "title", label: "What happened", required: true }]} />
         {d.log.length > 0 && <ul className="stack" style={{ gap: 12 }}>{d.log.map((r) => <li key={r.id} className="row between" style={{ flexWrap: "nowrap", alignItems: "flex-start" }}><span>{r.type === "handover" && <strong>{typeDef(r.type).label}: </strong>}{r.title}<span className="small muted" style={{ display: "block" }}>{r.author_name}</span></span><span className="mono small muted">{timeText(r.occurred_at)}</span></li>)}</ul>}

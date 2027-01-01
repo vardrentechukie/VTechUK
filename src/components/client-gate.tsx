@@ -43,3 +43,19 @@ export function ClientReply({ channel }: { channel: string }) {
     if (r.ok) { setText(""); setBad(""); id.current = null; router.refresh(); } else setBad(r.error);
   }}>{bad && <p className="wrong" role="alert">{bad}</p>}<div className="composer-row"><textarea className="input" rows={2} aria-label="Write a message" placeholder="Write a message" value={text} maxLength={4000} onChange={(e) => setText(e.target.value)} /><button className="btn yellow" disabled={busy || !text.trim()}>Send</button></div></form>;
 }
+
+/** The client reports a fault at the site they are looking at. The office sees it as a work order. */
+export function ClientFault({ siteId }: { siteId: string }) {
+  const router = useRouter(), [busy, setBusy] = useState(false), [wrong, setWrong] = useState(""), [done, setDone] = useState("");
+  return <form className="stack" style={{ gap: 10 }} onSubmit={async (e) => {
+    e.preventDefault(); const f = e.currentTarget, d = new FormData(f); setBusy(true); setWrong(""); setDone("");
+    const r = await post("/api/client/fault", { siteId, title: String(d.get("title") ?? ""), detail: String(d.get("detail") ?? ""), urgent: d.get("urgent") === "on" });
+    setBusy(false); if (!r.ok) { setWrong(r.error); return; } setDone(`Thank you. Your reference is ${(r.data as { reference: string }).reference}.`); f.reset(); router.refresh();
+  }}>
+    <div className="field"><label htmlFor="fault-title">What is the problem?</label><input id="fault-title" name="title" className="input" required minLength={3} maxLength={160} /></div>
+    <div className="field"><label htmlFor="fault-detail">Where exactly, and anything else we should know</label><textarea id="fault-detail" name="detail" className="input" rows={3} maxLength={2000} /></div>
+    <label className="check"><input type="checkbox" name="urgent" /> It is urgent: a safety risk, a leak, or the building cannot be secured</label>
+    {wrong && <p role="alert" className="wrong">{wrong}</p>}{done && <p role="status" className="good">{done}</p>}
+    <div><button className="btn" disabled={busy}>{busy ? "Sending…" : "Report it"}</button></div>
+  </form>;
+}

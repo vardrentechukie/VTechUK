@@ -1,21 +1,21 @@
 "use client";
-import { BadgeCheck, BookOpen, Building2, CalendarRange, ChartColumn, CircleDot, ClipboardCheck, Clock, FileText, FolderLock, GraduationCap, House, Inbox, LayoutGrid, MapPin, Menu, MessageCircle, Plane, PoundSterling, Receipt, Route, Settings, ShieldAlert, ShieldCheck, Sparkles, Target, UserPlus, Users, Wallet, type LucideIcon } from "lucide-react";
+import { BadgeCheck, BookOpen, Building2, Wrench, CalendarRange, ChartColumn, CircleDot, ClipboardCheck, Clock, FileText, FolderLock, GraduationCap, House, Inbox, LayoutGrid, MapPin, Menu, MessageCircle, Plane, PoundSterling, Receipt, Route, Settings, ShieldAlert, ShieldCheck, Sparkles, Target, UserPlus, Users, Wallet, type LucideIcon } from "lucide-react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useId, type ReactNode } from "react";
 
-const icons = { live: Target, people: Users, shifts: CalendarRange, operations: BookOpen, compliance: ShieldCheck, messages: MessageCircle, intelligence: FolderLock, clients: PoundSterling, settings: Settings, platform: Building2 };
+const icons = { live: Target, people: Users, shifts: CalendarRange, operations: BookOpen, compliance: ShieldCheck, messages: MessageCircle, intelligence: FolderLock, clients: PoundSterling, facilities: Wrench, settings: Settings, platform: Building2 };
 export type Tab = { href: string; label: string; count?: number; /** Related pages kept under one tab, shown as a second row on those pages. */ parts?: { href: string; label: string }[] };
 export type Section = { id: keyof typeof icons; label: string; tabs: Tab[] };
 
 /** The tab for the page being shown: an exact match with its query first, then the closest parent address. */
 function useHere(sections: readonly Section[]): { section?: Section; tab?: Tab; part?: string } {
-  const path = usePathname(), types = useSearchParams().getAll("type"), type = types.length === 1 ? types[0] : null;
+  const path = usePathname(), params = useSearchParams(), types = params.getAll("type"), type = types.length === 1 ? types[0] : null;
   let best: { section?: Section; tab?: Tab; part?: string; score: number } = { score: 0 };
   for (const section of sections) for (const tab of section.tabs) for (const href of tab.parts?.length ? tab.parts.map((x) => x.href) : [tab.href]) {
     const [base, query] = href.split("?");
     const same = path === base, within = base !== "/office" && base !== "/platform" && path.startsWith(`${base}/`);
     if (!same && !within) continue;
-    if (query && query !== `type=${type}`) continue;
+    if (query && (query.startsWith("type=") ? query !== `type=${type}` : [...new URLSearchParams(query)].some(([k, v]) => params.get(k) !== v))) continue;
     const score = base.length + (same ? 1 : 0) + (query ? 2 : 0);
     if (score > best.score) best = { section, tab, part: href, score };
   }

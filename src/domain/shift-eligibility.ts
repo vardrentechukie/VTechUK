@@ -10,7 +10,7 @@ import { averagingWeeks, weekHours, workingTimeConflicts, type Worked } from "./
 export type Conflict = { rule: string; message: string; blocking: boolean };
 export type Held = Worked & { id: string; siteId: string };
 export type Item = { kind: string; title: string; status: string; data: Record<string, unknown>; siteId: string | null; expires: string | null; /** For an SIA licence: when it was last found on the register. */ checked?: string | null };
-export type PersonFacts = { name: string; active: boolean; /** Applicant, onboarding, active, suspended or left. */ stage?: string; everySite: boolean; siteIds: readonly string[]; startsOn: string | null; endsOn: string | null; optedOut: boolean; others: readonly Held[]; items: readonly Item[] };
+export type PersonFacts = { name: string; active: boolean; /** Applicant, onboarding, active, suspended or left. */ stage?: string; everySite: boolean; siteIds: readonly string[]; startsOn: string | null; endsOn: string | null; optedOut: boolean; others: readonly Held[]; items: readonly Item[]; /** ACS 4.2.1 and the SIA overseas criminal record check. */ employmentType?: string; overseasCheck?: string };
 /** `licenceType` "none" means work that needs no SIA licence, such as cleaning. */
 export type SiteFacts = { licenceType: string; inductionRequired: boolean; requiredTraining?: readonly string[]; noConditional?: boolean; vulnerable?: boolean; keyholding?: boolean; loneWorking?: boolean };
 /** `people` and `compliance` say whether the organisation uses those modules. An empty register they never asked for must not stop a rota. */
@@ -60,7 +60,7 @@ const licensable = (site: SiteFacts) => site.licenceType !== "none";
  * The papers and restrictions alone: licence, right to work, screening, training, inductions and restrictions, for one site over some days.
  * The rota asks this for every shift; the workforce passport asks it for every site, so both always agree.
  */
-export function paperConflicts(f: Pick<PersonFacts, "items">, siteId: string, site: SiteFacts, day: string, last: string, rules: Rules, qualifications: readonly string[] = [], weekHoursWithShift = 0): Conflict[] {
+export function paperConflicts(f: Pick<PersonFacts, "items" | "employmentType" | "overseasCheck">, siteId: string, site: SiteFacts, day: string, last: string, rules: Rules, qualifications: readonly string[] = [], weekHoursWithShift = 0): Conflict[] {
   const out: Conflict[] = [];
   const stop = (rule: string, message: string) => out.push({ rule, message, blocking: true }), warn = (rule: string, message: string) => out.push({ rule, message, blocking: false });
   const of = (kind: string) => f.items.filter((i) => i.kind === kind), covers = (i: Item) => ["valid", "cleared", "limited", "conditional"].includes(i.status) && (!i.expires || i.expires >= last);
@@ -80,6 +80,9 @@ export function paperConflicts(f: Pick<PersonFacts, "items">, siteId: string, si
       if (!right.some(covers)) { if (licences.length || wanted) stop("licence", wanted && !right.length ? `This site needs ${wanted}, and they do not have it on file.` : "Their SIA licence is not checked, or runs out before the shift ends."); else warn("licence", "No SIA licence is on file for them."); }
     }
     for (const q of [...qualifications, ...(site.requiredTraining ?? [])]) if (!f.items.some((i) => ["training", "licence"].includes(i.kind) && i.title.toLowerCase() === q.toLowerCase() && covers(i))) stop("qualification", `This ${qualifications.includes(q) ? "shift" : "site"} needs ${q}, and theirs is missing, not checked, or runs out first.`);
+    // Security work only: a worker engaged through a personal service company cannot be deployed (ACS 4.2.1), nor can anyone whose overseas check is outstanding.
+    if (licensable(site) && f.employmentType === "psc_flagged") stop("acs-engagement", "They are engaged through a personal service company. ACS 4.2.1 does not allow that for security work: move them to PAYE first.");
+    if (licensable(site) && f.overseasCheck === "needs_check") stop("overseas-check", "They lived abroad for 6 months or more in the last 10 years, and their overseas criminal record check is not verified yet.");
     const rights = of("right-to-work").filter((r) => r.status !== "withdrawn");
     if (!rights.length) warn("right-to-work", "No right-to-work check is on file for them.");
     else if (!rights.some(covers)) stop("right-to-work", "Their right-to-work check is not complete, or runs out before the shift ends.");

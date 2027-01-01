@@ -12,7 +12,9 @@ export const brand = {
   /** Primary tagline. */
   tagline: "Built from frontline experience.",
   /** Product positioning. */
-  positioning: "The complete workforce and operations platform for security companies.",
+  positioning: "The complete workforce and operations platform for security companies, with facilities management alongside.",
+  /** The two bundles Vardren is sold as. Facilities management is a module switched on per organisation. */
+  bundles: { security: "Vardren Security: rota, vetting, patrols, incidents and pay for security teams.", securityFm: "Vardren Security + FM: everything in Security, plus statutory maintenance, work orders, permits to work and building compliance, on one site record." },
   /** Short descriptor used beside the wordmark and in metadata. */
   descriptor: "Workforce and operations management for security companies.",
   promise: "Less administration. Better-connected teams. More time for security.",

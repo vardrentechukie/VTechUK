@@ -23,6 +23,8 @@ export const conflictHelp: Record<string, Help> = {
   licence: { title: "Licence", from: "Licences and the site's licence rule", fix: "Check their licence and mark it as checked, or choose someone else." },
   qualification: { title: "Missing qualification", from: "What this shift needs", fix: "Add and check the certificate, or take the requirement off the shift." },
   "right-to-work": { title: "Right to work", from: "Right to work checks", fix: "Finish the check before they work." },
+  "acs-engagement": { title: "Engaged through a personal company", from: "ACS standard 4.2.1", fix: "Move them to PAYE before they work a security shift." },
+  "overseas-check": { title: "Overseas check outstanding", from: "SIA criminal record rules for time spent abroad", fix: "Get and verify their overseas criminal record check." },
   "permitted-hours": { title: "Over their permitted hours", from: "The weekly limit on their right to work", fix: "Give the shift to someone else. This limit is set by law." },
   screening: { title: "Not cleared by vetting", from: "Screening", fix: "Choose someone else." },
   induction: { title: "No site induction", from: "The site's induction rule", fix: "Arrange an induction, or pair them with someone who knows the site." },

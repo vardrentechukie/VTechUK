@@ -5,11 +5,11 @@ export const roleLabel: Record<Role, string> = { officer: "Officer", supervisor:
 
 export const capabilities = [
   "record.create", "record.review", "record.amend", "live.read", "live.manage", "workforce.manage", "compliance.manage", "ops.manage",
-  "intel.use", "medical.read", "evidence.manage", "documents.manage", "clients.manage", "payroll.manage", "reports.read", "admin.manage", "theo.use",
+  "intel.use", "medical.read", "evidence.manage", "documents.manage", "clients.manage", "payroll.manage", "reports.read", "admin.manage", "theo.use", "fm.manage",
 ] as const;
 export type Capability = (typeof capabilities)[number];
 
-const supervisor: Capability[] = ["record.create", "record.review", "record.amend", "live.read", "workforce.manage", "compliance.manage", "ops.manage", "evidence.manage", "documents.manage", "reports.read"];
+const supervisor: Capability[] = ["record.create", "record.review", "record.amend", "live.read", "workforce.manage", "compliance.manage", "ops.manage", "evidence.manage", "documents.manage", "reports.read", "fm.manage"];
 const grants: Record<Role, readonly Capability[]> = {
   officer: ["record.create"],
   supervisor,
@@ -33,7 +33,7 @@ export function capabilitiesFor(role: Role, extra: readonly string[]): Set<Capab
 /** Modules an organisation can have switched on. Anything not listed here is part of the core and always on. */
 export const modules = [
   ["people", "People"], ["compliance", "Compliance"], ["intelligence", "Intelligence"], ["evidence", "Evidence"], ["documents", "Documents"],
-  ["clients", "Clients"], ["payroll", "Payroll"], ["theo", "Theo"],
+  ["clients", "Clients"], ["payroll", "Payroll"], ["theo", "Theo"], ["fm", "Facilities management"],
 ] as const;
 export type ModuleId = (typeof modules)[number][0];
 export const homeFor = (role: Role) => (role === "officer" ? "/field" : role === "controller" ? "/control" : "/office");

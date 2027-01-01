@@ -31,7 +31,7 @@ export async function writeAudit(db: PoolClient, org: string, actor: string | nu
 }
 
 /** A readable reference such as INC-2026-481203. Unique per organisation, checked before use. */
-export async function newReference(db: PoolClient, table: "records" | "items" | "pay_runs" | "pay_rates", prefix: string): Promise<string> {
+export async function newReference(db: PoolClient, table: "records" | "items" | "pay_runs" | "pay_rates" | "work_orders" | "permits_to_work", prefix: string): Promise<string> {
   for (let i = 0; i < 8; i += 1) {
     const reference = `${prefix}-${new Date().getUTCFullYear()}-${randomInt(100_000, 1_000_000)}`;
     if (!(await db.query(`select 1 from ${table} where reference = $1`, [reference])).rowCount) return reference;

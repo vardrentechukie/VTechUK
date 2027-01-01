@@ -102,15 +102,15 @@ export async function openClient(slug: string, email: string, code: string, ip: 
   if (!good) throw wrong;
   (await cookies()).set(cookieName, `${org}.${secret}`, { httpOnly: true, sameSite: "lax", secure: live, path: "/", maxAge: hours * 3600 });
 }
-export type ClientSession = { org: string; organisationName: string; settings: Record<string, unknown>; slug: string; userId: string; name: string; client: string; clientId: string; seeInvoices: boolean; sites: { id: string; name: string }[] };
+export type ClientSession = { org: string; modules: string[]; organisationName: string; settings: Record<string, unknown>; slug: string; userId: string; name: string; client: string; clientId: string; seeInvoices: boolean; sites: { id: string; name: string }[] };
 /** Everything is looked up again on each page, so ending a contract or a login shuts the door at once. */
 export async function withClient<T>(work: (db: PoolClient, c: ClientSession) => Promise<T>): Promise<T | null> {
   const [org, secret] = ((await cookies()).get(cookieName)?.value ?? "").split(".");
   if (!secret || !z.uuid().safeParse(org).success) return null;
   return withTenant(org, async (db) => {
-    const u = (await db.query("select u.*, c.title as client, o.legal_name, o.slug, o.settings from client_sessions s join client_users u on u.id = s.client_user_id join items c on c.id = u.client_id join organisations o on o.id = u.organisation_id where s.token_hash = $1 and s.expires_at > now() and u.status = 'active' and c.status = 'active' and o.status = 'active' and 'clients' = any(o.modules)", [hash(secret)])).rows[0];
+    const u = (await db.query("select u.*, c.title as client, o.legal_name, o.slug, o.settings, o.modules from client_sessions s join client_users u on u.id = s.client_user_id join items c on c.id = u.client_id join organisations o on o.id = u.organisation_id where s.token_hash = $1 and s.expires_at > now() and u.status = 'active' and c.status = 'active' and o.status = 'active' and 'clients' = any(o.modules)", [hash(secret)])).rows[0];
     if (!u) return null;
-    return work(db, { org, organisationName: u.legal_name, slug: u.slug, settings: u.settings, userId: u.id, name: u.name, client: u.client, clientId: u.client_id, seeInvoices: u.see_invoices, sites: (await contracted(db, u.client_id)).filter((s) => u.site_ids.includes(s.id)) });
+    return work(db, { org, modules: u.modules, organisationName: u.legal_name, slug: u.slug, settings: u.settings, userId: u.id, name: u.name, client: u.client, clientId: u.client_id, seeInvoices: u.see_invoices, sites: (await contracted(db, u.client_id)).filter((s) => u.site_ids.includes(s.id)) });
   });
 }
 export const clientHome = (q: { site?: string; from: string; to: string }) => withClient(async (db, c) => {
