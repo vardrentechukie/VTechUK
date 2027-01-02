@@ -14,8 +14,8 @@ const known: Record<keyof Omit<StaffRow, "sites"> | "sites" | "first" | "last", 
   startsOn: ["start date", "started", "date started", "first day"], sites: ["sites", "site", "location", "locations"], licenceNumber: ["sia licence number", "sia licence", "sia number", "licence number", "sia badge", "sia badge number", "licence no"],
   licenceType: ["sia licence type", "licence type", "sector", "sia sector"], licenceExpires: ["sia licence expiry", "licence expiry", "sia expiry", "expiry", "expiry date", "sia expiry date"],
 };
-export const siaTypes = ["SIA Security Guarding", "SIA Door Supervision", "SIA CCTV", "SIA Close Protection", "SIA Cash and Valuables in Transit", "SIA Key Holding"] as const;
-const typeOf = (v: string) => (!v ? "" : /door|\bds\b/i.test(v) ? siaTypes[1] : /cctv|surveillance|\bpss\b/i.test(v) ? siaTypes[2] : /close|\bcp\b/i.test(v) ? siaTypes[3] : /cash|transit|cvit/i.test(v) ? siaTypes[4] : /key/i.test(v) ? siaTypes[5] : /guard|\bsg\b/i.test(v) ? siaTypes[0] : null);
+export const siaTypes = ["SIA Security Guarding", "SIA Door Supervision", "SIA CCTV", "SIA Close Protection", "SIA Cash and Valuables in Transit", "SIA Key Holding", "SIA Non-Front Line", "SIA Vehicle Immobilisation (Northern Ireland)"] as const;
+const typeOf = (v: string) => (!v ? "" : /non.?front|\bnfl\b/i.test(v) ? siaTypes[6] : /immobil/i.test(v) ? siaTypes[7] : /door|\bds\b/i.test(v) ? siaTypes[1] : /cctv|surveillance|\bpss\b/i.test(v) ? siaTypes[2] : /close|\bcp\b/i.test(v) ? siaTypes[3] : /cash|transit|cvit/i.test(v) ? siaTypes[4] : /key/i.test(v) ? siaTypes[5] : /guard|\bsg\b/i.test(v) ? siaTypes[0] : null);
 export const licenceDigits = (v: string) => v.replace(/[\s-]/g, "");
 export const spaced = (v: string) => licenceDigits(v).replace(/(.{4})(?=.)/g, "$1 ");
 

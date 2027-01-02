@@ -11,7 +11,7 @@ import { need, type Principal } from "./principal";
 import { saveVersion } from "./registers";
 
 export type LicenceRow = { id: string; person: string; type: string; number: string; status: string; expires: string | null; checked: Date | null; result: string | null; who: string | null; due: boolean; /** Has shifts coming up. */ shifts: number };
-const mine = "i.kind = 'licence' and i.status in ('valid', 'unchecked') and i.data->>'licenceType' like 'SIA%' and x.active and ($1 or x.site_ids && $2::uuid[])";
+const mine = "i.kind = 'licence' and i.status in ('valid', 'unchecked') and i.data->>'licenceType' like 'SIA%' and i.data->>'licenceType' <> 'SIA licence dispensation notice' and x.active and ($1 or x.site_ids && $2::uuid[])";
 const params = (p: Principal) => [p.role === "administrator", p.siteIds];
 export const licenceBoard = (p: Principal) => inTenant(p, async ({ db }): Promise<LicenceRow[]> => {
   need(p, "compliance.manage", "compliance");
@@ -45,7 +45,7 @@ export async function remindLicences(db: PoolClient, org: string, now = new Date
   if (new Date(`${localParts(now).date}T12:00:00Z`).getUTCDay() !== 1) return 0;
   const o = (await db.query("select settings, modules from organisations where id = $1", [org])).rows[0];
   if (!o?.modules.includes("compliance")) return 0;
-  const n = (await db.query("select count(*)::int as n from items i join people x on x.id = i.person_id where i.kind = 'licence' and i.status in ('valid', 'unchecked') and i.data->>'licenceType' like 'SIA%' and x.active and not exists (select 1 from licence_checks c where c.item_id = i.id and c.checked_at > now() - make_interval(days => $1))", [recheckDays(o.settings)])).rows[0].n;
+  const n = (await db.query("select count(*)::int as n from items i join people x on x.id = i.person_id where i.kind = 'licence' and i.status in ('valid', 'unchecked') and i.data->>'licenceType' like 'SIA%' and i.data->>'licenceType' <> 'SIA licence dispensation notice' and x.active and not exists (select 1 from licence_checks c where c.item_id = i.id and c.checked_at > now() - make_interval(days => $1))", [recheckDays(o.settings)])).rows[0].n;
   if (n) { await notify(db, org, await peopleCovering(db, null, ["administrator"]), { title: `${n} SIA licence${n === 1 ? " needs" : "s need"} checking again`, href: "/office/licences" }); await writeAudit(db, org, null, "licences.reminded", undefined, { due: n }); }
   return n;
 }

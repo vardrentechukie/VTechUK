@@ -1,5 +1,6 @@
-import { notesFor, paperConflicts, type Item, type Rules, type SiteFacts } from "./shift-eligibility.ts";
+import { notesFor, paperConflicts, siaOf, type Item, type Rules, type SiteFacts } from "./shift-eligibility.ts";
 import { addDays } from "./time.ts";
+import { activities, activityOf, siaAllows, type SiaProfile } from "./sia.ts";
 
 /**
  * The workforce passport: whether someone is safe, legal, qualified and ready to deploy, worked out from what is on file. Pure: no database,
@@ -32,7 +33,9 @@ export type Area = { id: string; label: string; state: "good" | "warn" | "bad" |
 export type Reason = { text: string; tone: "bad" | "warn" | "cond" };
 export type SiteFit = { id: string; name: string; tone: "good" | "warn" | "bad" | "cond"; why: string };
 export type Deployment = "cleared" | "conditional" | "restricted" | "not-cleared";
-export type Passport = { status: PassportStatus; reasons: Reason[]; areas: Area[]; sites: SiteFit[]; eligibleRoles: string[]; restrictions: string[]; nextReview: string | null; deployment: Deployment; summary: string };
+export type Passport = { status: PassportStatus; reasons: Reason[]; areas: Area[]; sites: SiteFit[]; eligibleRoles: string[]; restrictions: string[]; nextReview: string | null; deployment: Deployment; summary: string;
+  /** What their SIA licences let them do, what they do not, and renewal. */
+  sia: SiaProfile };
 
 const good = ["valid", "cleared", "limited", "conditional"];
 const inDate = (i: Item, day: string) => good.includes(i.status) && (!i.expires || i.expires >= day);
@@ -43,6 +46,7 @@ export function passport(f: PassportFacts, today: string, rules: Rules, template
   const bad = (text: string) => reasons.push({ text, tone: "bad" }), warn = (text: string) => reasons.push({ text, tone: "warn" }), cond = (text: string) => reasons.push({ text, tone: "cond" });
   const soon = addDays(today, soonDays), runsSoon = (i: Item) => !!i.expires && i.expires >= today && i.expires <= soon;
   let pending = false, review = false, restricted = false, expiring = false, blocked = false;
+  const siaProfile = siaOf(f, today, rules.recheckDays ?? 0);
 
   if (!f.active || ["suspended", "left"].includes(f.stage)) { blocked = true; bad(f.stage === "suspended" ? "They are suspended." : f.stage === "applicant" ? "They are an applicant and have not been taken on." : "They no longer work here."); }
   else if (f.stage === "onboarding") { pending = true; warn("They are still being taken on."); }
@@ -59,18 +63,20 @@ export function passport(f: PassportFacts, today: string, rules: Rules, template
       areas.push({ id: "right-to-work", label: "Right to work", state: follow && runsSoon(r) ? "warn" : limit ? "cond" : "good", text: [String(r.data.method ?? "Checked"), follow ? `follow-up ${follow}` : "no follow-up needed", limit ? `${limit} hours a week` : ""].filter(Boolean).join(", ") });
     }
 
-    // SIA licence: anyone who guards, or already holds one.
-    const sia = of("licence").filter((l) => l.title.startsWith("SIA ") && l.status !== "withdrawn"), siaOk = sia.filter((l) => inDate(l, today));
+    // SIA licence: anyone who guards, or already holds one. Judged by what each licence covers, not by its name alone.
+    const sia = of("licence").filter((l) => l.title.startsWith("SIA ") && l.status !== "withdrawn");
     if (f.guards || sia.length) {
-      if (!siaOk.length) { blocked = true; const waiting = sia.some((l) => l.status === "unchecked" && (!l.expires || l.expires >= today)); bad(sia.length ? (waiting ? "Their SIA licence has not been checked." : "Their SIA licence has run out.") : "No SIA licence is on file."); areas.push({ id: "licence", label: "SIA licence", state: "bad", text: sia.length ? (waiting ? "Not checked yet" : "Out of date") : "None on file" }); }
-      else {
-        const l = siaOk.sort((a, b) => (b.expires ?? "").localeCompare(a.expires ?? ""))[0], overdue = rules.recheckDays && l.checked && Date.parse(today) - Date.parse(String(l.checked).slice(0, 10)) > rules.recheckDays * 86_400_000;
-        if (runsSoon(l)) { expiring = true; warn(`${l.title} runs out ${l.expires}.`); }
-        if (overdue) { expiring = true; warn(`${l.title} is due to be checked on the SIA register again.`); }
-        areas.push({ id: "licence", label: "SIA licence", state: runsSoon(l) || overdue ? "warn" : "good", text: `${siaOk.map((x) => x.title.replace(/^SIA /, "")).join(", ")}${l.expires ? `, to ${l.expires}` : ""}. ${l.checked ? `Found on the register ${String(l.checked).slice(0, 10)}` : "Checked against the original"}` });
-        const wanted = f.template?.licenceType;
-        if (wanted && wanted !== "none" && !siaOk.some((x) => x.title === wanted)) { blocked = true; bad(`Their role needs ${wanted}, and they do not hold it.`); }
-      }
+      const any = siaAllows(siaProfile, "any"), live = siaProfile.licences.filter((l) => l.state !== "bad");
+      if (f.guards && !any.ok) { blocked = true; const waiting = sia.some((l) => l.status === "unchecked" && (!l.expires || l.expires >= today)); bad(sia.length ? (waiting ? "Their SIA licence has not been checked." : sia.every((l) => l.expires && l.expires < today) ? "Their SIA licence has run out." : "They hold no valid front line SIA licence.") : "No SIA licence is on file."); areas.push({ id: "licence", label: "SIA licence", state: "bad", text: sia.length ? (waiting ? "Not checked yet" : "Out of date or not front line") : "None on file" }); }
+      else if (live.length) {
+        const soonest = live.filter((l) => l.expires).sort((x, y) => x.expires!.localeCompare(y.expires!))[0], warnLicence = live.some((l) => l.state === "warn");
+        if (soonest && soonest.expires! <= soon) { expiring = true; warn(`${soonest.title} runs out ${soonest.expires}.`); }
+        for (const w of siaProfile.warnings) { expiring = true; if (!reasons.some((r) => r.text === w)) warn(w); }
+        if (siaProfile.canDo.some((c) => c.via === "ldn")) { restricted = true; cond("Working under SIA licence dispensation: not in sole charge of children or vulnerable adults."); }
+        areas.push({ id: "licence", label: "SIA licence", state: warnLicence ? "warn" : "good", text: live.map((l) => `${l.title.replace(/^SIA /, "")}${l.expires ? ` to ${l.expires}` : ""}`).join(", ") + `. ${live[0].text}` });
+      } else if (sia.length) areas.push({ id: "licence", label: "SIA licence", state: "bad", text: "Out of date or not checked" });
+      const wanted = f.template?.licenceType;
+      if (wanted && wanted !== "none") { const role = siaAllows(siaProfile, activityOf(wanted)); if (!role.ok) { blocked = true; bad(`Their role needs ${describeWork(wanted)}: ${lower(role.why)}`); } }
     }
 
     // Screening.
@@ -126,10 +132,9 @@ export function passport(f: PassportFacts, today: string, rules: Rules, template
 
   // A role is open to them when its licence and training are in hand and nothing blocks them.
   const eligibleRoles = blocked ? [] : templates.filter((t) => {
-    const needsLicence = t.licenceType && t.licenceType !== "none";
-    const licenceOk = !needsLicence || f.items.some((i) => i.kind === "licence" && i.title === t.licenceType && inDate(i, today));
-    const anyLicence = t.licenceType !== "" || !f.guards || f.items.some((i) => i.kind === "licence" && i.title.startsWith("SIA ") && inDate(i, today));
-    return licenceOk && anyLicence && t.training.every((n) => f.items.some((i) => i.kind === "training" && i.title.toLowerCase() === n.toLowerCase() && inDate(i, today))) && (!restrictions.some((r) => /licensable|Non-security/.test(r)) || t.licenceType === "none");
+    const needs = t.licenceType && t.licenceType !== "none";
+    const licenceOk = needs ? siaAllows(siaProfile, activityOf(t.licenceType)).ok : t.licenceType === "none" || !f.guards || siaAllows(siaProfile, "any").ok;
+    return licenceOk && t.training.every((n) => f.items.some((i) => i.kind === "training" && i.title.toLowerCase() === n.toLowerCase() && inDate(i, today))) && (!restrictions.some((r) => /licensable|Non-security/.test(r)) || t.licenceType === "none");
   }).map((t) => t.name);
 
   const dates = f.items.filter((i) => ["licence", "right-to-work", "training", "screening", "induction"].includes(i.kind) && good.includes(i.status) && i.expires && i.expires >= today).map((i) => i.expires!).concat(of("restriction").filter((r) => r.status === "active" && r.data.reviewOn).map((r) => String(r.data.reviewOn)).filter((d) => d >= today));
@@ -138,7 +143,13 @@ export function passport(f: PassportFacts, today: string, rules: Rules, template
   // One sentence for the top of the page and for the rota.
   const firstBad = reasons.find((r) => r.tone === "bad"), firstWarn = reasons.find((r) => r.tone === "warn");
   const summary = status === "ready" ? "Safe, legal and qualified to work their sites." : status === "blocked" ? `Not deployable: ${lower(firstBad?.text ?? "something is missing.")}` : status === "restricted" ? `Can work, with conditions: ${reasons.filter((r) => r.tone === "cond").map((r) => lower(r.text).replace(/\.$/, "")).join("; ")}.` : `${status === "expiring" ? "Can work now. " : status === "review" ? "Waiting for a decision. " : "Checks still to finish. "}${firstWarn?.text ?? ""}`;
-  return { status, reasons, areas, sites, eligibleRoles, restrictions, nextReview, deployment, summary };
+  return { status, reasons, areas, sites, eligibleRoles, restrictions, nextReview, deployment, summary, sia: siaProfile };
+}
+
+/** A site or role setting in words: "door supervision work". */
+export function describeWork(setting: string): string {
+  const a = activityOf(setting);
+  return a === "any" ? "an SIA licence" : a === "none" ? "no licence" : `${activities[a].label.toLowerCase()} work`;
 }
 
 /** The sentence the brief asks for: one site, in plain words. */

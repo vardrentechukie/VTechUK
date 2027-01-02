@@ -24,7 +24,7 @@ test("blocked: no right to work, an expired licence, or refused screening", () =
 });
 test("the wrong licence for the role blocks, and says which one is needed", () => {
   const p = passport(facts({ items: [good[0], item("licence", "SIA CCTV", { expires: "2029-01-01" }), good[2]] }), today, rules, [guardT]);
-  assert.equal(p.status, "blocked"); assert.ok(p.reasons.some((r) => /needs SIA Security Guarding/.test(r.text)));
+  assert.equal(p.status, "blocked"); assert.ok(p.reasons.some((r) => /needs security guarding work: security guarding needs a Security Guarding licence or one that covers it/.test(r.text)));
 });
 test("expiring soon, restricted and conditional, in that order of telling", () => {
   assert.equal(passport(facts({ items: [good[0], item("licence", "SIA Security Guarding", { expires: "2027-01-25" }), good[2]] }), today, rules).status, "expiring");
@@ -75,8 +75,22 @@ test("issues are pointed out, never decided: gaps, referee problems, duplicates 
   assert.ok(found.every((f) => f.recommended && !/reject/i.test(f.recommended)), "never recommends rejecting anyone");
   assert.equal(new Set(found.map((f) => f.fingerprint)).size, found.length, "fingerprints are unique");
 });
-test("templates: eleven roles, none claims a standard, and job titles are matched", () => {
-  assert.equal(suggestedTemplates.length, 11); assert.ok(suggestedTemplates.every((t) => !/certif|BS ?7858/i.test(t.name)));
+test("templates: thirteen roles, none claims a standard, and job titles are matched", () => {
+  assert.equal(suggestedTemplates.length, 13); assert.ok(suggestedTemplates.every((t) => !/certif|BS ?7858/i.test(t.name)));
   const list = suggestedTemplates.map((t, i) => ({ id: String(i), name: t.name }));
   assert.equal(guessTemplate("Door Supervisor", list)?.name, "Door supervisor"); assert.equal(guessTemplate("Night static guard", list)?.name, "Security guard"); assert.equal(guessTemplate("Cleaner", list)?.name, "Cleaning operative"); assert.equal(guessTemplate("", list), null);
+  assert.equal(guessTemplate("Alarm response officer", list)?.name, "Keyholding and alarm response officer"); assert.equal(guessTemplate("CVIT crew", list)?.name, "Cash and valuables in transit crew"); assert.equal(guessTemplate("Event steward", list)?.name, "Event steward");
+});
+
+test("passport: coverage, not names: a door supervisor fits a guarding role, and the SIA panel says what they can do", () => {
+  const p = passport(facts({ items: [good[0], item("licence", "SIA Door Supervision", { expires: "2029-01-01" }), good[2]] }), today, rules, [guardT]);
+  assert.notEqual(p.status, "blocked"); assert.deepEqual(p.eligibleRoles, ["Security guard"]); assert.equal(p.sites[0].tone !== "bad", true);
+  assert.ok(p.sia.canDo.some((c) => c.activity === "security_guarding" && c.by === "SIA Door Supervision"));
+  assert.ok(p.sia.cannotDo.includes("close_protection"));
+});
+test("rota: in-house guarding needs no licence; in-house door work still does", () => {
+  const f = { items: [good[0], good[2]] };
+  assert.ok(!paperConflicts(f, "s1", site({ inHouse: true }), today, today, rules).some((c) => c.rule === "licence"));
+  assert.ok(paperConflicts(f, "s1", site({ inHouse: true, licenceType: "door_supervision" }), today, today, rules).some((c) => c.rule === "licence" && c.blocking));
+  assert.ok(paperConflicts({ items: [good[0], good[2], item("licence", "SIA Close Protection", { expires: "2029-01-01" })] }, "s1", site({ licenceType: "door_supervision" }), today, today, rules).every((c) => c.rule !== "licence"));
 });

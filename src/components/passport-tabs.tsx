@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 import { ActButton, ActionForm } from "@/components/form";
 import { Empty, Panel, bytes } from "@/components/ui";
 import { OpenWithReason, VettingUpload } from "@/components/vetting-files";
-import { passportStatuses, siteSentence, type Passport, type Template } from "@/domain/passport";
+import { describeWork, passportStatuses, siteSentence, type Passport, type Template } from "@/domain/passport";
+import { activities, firstAidWords, type SiaProfile } from "@/domain/sia";
 import { dateText, whenText } from "@/domain/time";
 import { documentTypes } from "@/domain/vetting";
 import { assistKinds, type AssistOutput } from "@/server/assist";
@@ -21,12 +22,31 @@ export function PassportBanner({ p, id, template }: { p: Passport; id: string; t
     <a className="btn soft small" href={`/office/people/${id}?tab=passport`}>Details</a></section>;
 }
 
+/** SIA licensing in plain words: what they hold, what that lets them do, what it does not, and what renewal needs. */
+export function SiaPanel({ sia }: { sia: SiaProfile }) {
+  if (!sia.licences.length) return <Panel title="SIA licence"><p>No SIA licence is on file. Front line security work needs one; managers who never do the work need a non-front line licence.</p></Panel>;
+  const main = sia.canDo.filter((c) => c.activity !== "management" && c.activity !== "key_holding"), side = sia.canDo.filter((c) => c.activity === "management" || c.activity === "key_holding");
+  return <Panel title="SIA licence" flush>
+    <ul className="list">{sia.licences.map((l, i) => <li key={i}><span><strong>{l.title.replace(/^SIA /, "")}</strong>{/^\d{16}$/.test(l.number) && <span className="mono small"> {l.number.replace(/(.{4})(?=.)/g, "$1 ")}</span>}<span className="small muted" style={{ display: "block" }}>{l.expires ? `Valid to ${dateText(l.expires)}. ` : ""}{l.text}</span></span><span className={`state ${l.state}`}>{{ good: "Valid", warn: "Check soon", bad: "Not valid" }[l.state]}</span></li>)}</ul>
+    <div style={{ padding: "4px 20px 16px" }}>
+      <p className="strong" style={{ marginTop: 8 }}>Can lawfully do</p>
+      {main.length ? <ul className="stack" style={{ gap: 4, marginTop: 4 }}>{main.map((c) => <li key={c.activity} className="small"><span className="state good">Yes</span> {activities[c.activity].label}{c.via === "ldn" ? ", under licence dispensation" : c.by ? `, under ${c.by.replace(/^SIA /, "")}` : ""}</li>)}</ul> : <p className="small">No front line work.</p>}
+      {side.length > 0 && <p className="small muted" style={{ marginTop: 6 }}>Also: {side.map((c) => lowerFirst(activities[c.activity].label)).join(" and ")}.</p>}
+      <p className="strong" style={{ marginTop: 12 }}>Cannot do</p>
+      <p className="small">{sia.cannotDo.filter((a) => a !== "vehicle_immobilisation" && a !== "management").map((a) => activities[a].label).join(", ") || "Nothing: their licences cover every sector."}</p>
+      {sia.renewal.map((r) => <p key={r.title} className="note small" style={{ marginTop: 12 }}><strong>Renewal: {r.title.replace(/^SIA /, "")}.</strong> {r.text}{r.firstAid ? ` First aid needed: ${firstAidWords[r.firstAid]}${r.firstAidOk ? ", and it is in date" : ""}.` : ""}</p>)}
+      <p className="small muted" style={{ marginTop: 12 }}>Close protection also covers door supervision and guarding; door supervision also covers guarding; every front line licence covers managing and key holding. In-house staff need a licence only for door supervision.</p>
+    </div></Panel>;
+}
+const lowerFirst = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
+
 export function PassportTab({ v }: { v: View }) {
   const pp = v.loaded.passport;
   return <div className="split"><div className="stack">
     <Panel title="What is on file" flush><ul className="list">{pp.areas.map((a) => <li key={a.id}><span><strong>{a.label}</strong><span className="small muted" style={{ display: "block" }}>{a.text}</span></span><span className={`state ${tone[a.state]}`}>{{ good: "In order", warn: "Check soon", bad: "Not in order", cond: "With conditions", none: "Not started" }[a.state]}</span></li>)}</ul></Panel>
     <Panel title="Site by site" flush>{pp.sites.length ? <ul className="list">{pp.sites.map((s) => <li key={s.id}><span>{siteSentence(s.name, s)}</span><span className={`state ${s.tone}`}>{{ good: "Can work", warn: "Check first", bad: "Cannot work", cond: "With conditions" }[s.tone]}</span></li>)}</ul> : <Empty>They are not assigned to any sites, or they cover every site as an administrator.</Empty>}</Panel>
   </div><div className="stack">
+    <SiaPanel sia={pp.sia} />
     <Panel title="Why"><ul className="stack" style={{ gap: 8 }}>{pp.reasons.length ? pp.reasons.map((r, i) => <li key={i}><span className={`state ${r.tone}`}>{r.tone === "bad" ? "Stops work" : r.tone === "warn" ? "To do" : "Condition"}</span> {r.text}</li>) : <li>Everything needed is on file, checked and in date.</li>}</ul>
       <p className="small muted" style={{ marginTop: 14 }}>Worked out from their records by the same rules the rota uses before every shift. Nothing here is typed in by hand.</p></Panel>
     <Panel title="Evidence trail"><p className="small" style={{ marginBottom: 10 }}>Every check, decision and change, with who and when, ready for an auditor or a client's assessor.</p><a className="btn soft" href={`/office/people/${v.x.id}/passport-report`}>Open the audit report</a></Panel>
@@ -41,7 +61,7 @@ export function VettingTab({ v, assistant }: { v: View; assistant: boolean }) {
     <Panel title="Screening template"><ActionForm key={t?.id ?? "none"} target={{ action: "screening_template.assign" }} extra={{ personIds: [id] }} submit="Save" fields={[{ name: "templateId", label: "Their role", type: "select", value: t?.id ?? "", options: [{ value: "", label: "No template" }, ...v.templates.map((x) => ({ value: x.id, label: x.name }))] }]} />
       {!t && v.guess && <p className="note" style={{ marginTop: 12 }}>Suggested: <strong>{v.guess.name}</strong>. {v.guess.why} Choose it above if it is right.</p>}
       {!v.templates.length && <p className="small" style={{ marginTop: 10 }}>No templates yet. <a href="/office/passports/templates">Add them</a>.</p>}
-      {t && <p className="small muted" style={{ marginTop: 10 }}>{t.licenceType === "none" ? "No licence" : t.licenceType || "Any SIA licence"}; {t.referencesNeeded} reference{t.referencesNeeded === 1 ? "" : "s"}; {t.historyYears} years of history; documents: {t.documents.join(", ") || "none listed"}{t.training.length ? `; training: ${t.training.join(", ")}` : ""}.</p>}</Panel>
+      {t && <p className="small muted" style={{ marginTop: 10 }}>{t.licenceType === "none" ? "No licence" : t.licenceType ? `Needs ${describeWork(t.licenceType)}` : "Any front line SIA licence"}; {t.referencesNeeded} reference{t.referencesNeeded === 1 ? "" : "s"}; {t.historyYears} years of history; documents: {t.documents.join(", ") || "none listed"}{t.training.length ? `; training: ${t.training.join(", ")}` : ""}.</p>}</Panel>
 
     <Panel title="Vetting case"><ol className="timeline">{v.steps.map((s) => <li key={s.id} className={s.state}><span className="dot" aria-hidden>{stepMark[s.state]}</span>
       <p><strong>{s.label}</strong> <span className={`state ${s.state === "done" ? "good" : s.state === "blocked" ? "bad" : s.state === "waiting" ? "warn" : ""}`}>{stateWord[s.state]}</span></p>

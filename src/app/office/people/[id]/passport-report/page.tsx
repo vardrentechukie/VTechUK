@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { PrintButton } from "@/components/tags";
+import { SiaPanel } from "@/components/passport-tabs";
 import { Head, Panel } from "@/components/ui";
 import { passportStatuses, siteSentence } from "@/domain/passport";
 import { dateText, whenText } from "@/domain/time";
@@ -14,6 +15,7 @@ export default async function Report({ params }: { params: Promise<{ id: string 
     <div className="page stack">
       <Panel title="Where they stand"><p><strong>{passportStatuses[pp.status].label}.</strong> {pp.summary}</p><dl className="facts" style={{ marginTop: 10 }}><dt>Screening template</dt><dd>{r.loaded.facts.template?.name ?? "None"}</dd><dt>Eligible roles</dt><dd>{pp.eligibleRoles.join(", ") || "None"}</dd><dt>Restrictions</dt><dd>{pp.restrictions.join("; ") || "None"}</dd><dt>Next review</dt><dd>{pp.nextReview ? dateText(pp.nextReview) : "None due"}</dd></dl>
         <ul className="stack" style={{ gap: 4, marginTop: 10 }}>{pp.sites.map((s) => <li key={s.id} className="small">{siteSentence(s.name, s)}</li>)}</ul></Panel>
+      <SiaPanel sia={pp.sia} />
       <Panel title="Vetting case"><table><thead><tr><th>Step</th><th>State</th><th>Detail</th></tr></thead><tbody>{r.steps.map((s) => <tr key={s.id}><td>{s.label}</td><td>{s.state.replace("_", " ")}</td><td>{s.detail}{s.ownerName ? `. Owner: ${s.ownerName}` : ""}</td></tr>)}</tbody></table><p className="small" style={{ marginTop: 8 }}>{r.refLine}. {r.approvals.length ? `Approved by ${r.approvals.join(" and ")}.` : "Not yet approved."}</p></Panel>
       <Panel title="Records and their history"><table><thead><tr><th>When</th><th>Record</th><th>Became</th><th>Who</th><th>Note</th></tr></thead><tbody>{r.versions.map((v, i) => <tr key={i}><td>{whenText(v.created_at)}</td><td>{v.reference} {v.title}</td><td>{v.status}</td><td>{v.who ?? "Automatic"}</td><td>{v.reason}</td></tr>)}</tbody></table></Panel>
       {r.checks.length > 0 && <Panel title="SIA register checks"><table><thead><tr><th>When</th><th>Licence</th><th>Result</th><th>Who</th></tr></thead><tbody>{r.checks.map((c, i) => <tr key={i}><td>{whenText(c.checked_at)}</td><td>{c.title}</td><td>{c.result === "active" ? "Active" : "Not active"}</td><td>{c.who}</td></tr>)}</tbody></table></Panel>}

@@ -1,3 +1,4 @@
+import { siaLicences, siaTitles } from "./sia.ts";
 import { z } from "zod";
 import { questionsOf } from "./patrol.ts";
 import { everyChoices } from "./patrol-rounds.ts";
@@ -71,7 +72,7 @@ export const registerKinds: readonly RegisterKindDef[] = [
     statuses: [s("issued", "Issued", "good"), s("returned", "Returned"), s("lost", "Lost", "bad")], moves: [{ from: ["issued"], to: "returned", label: "Mark returned" }, { from: ["issued"], to: "lost", label: "Mark lost" }] },
 
   { id: "licence", label: "Licence", plural: "Licences", prefix: "LIC", group: "Compliance", module: "compliance", manage: "compliance.manage", self: "read", person: true, expiry: "Expires", titleFrom: "licenceType", ...checked, note: "Check every licence against the SIA public register before marking it as checked.",
-    fields: [pick("licenceType", "Type", ["SIA Door Supervision", "SIA Security Guarding", "SIA CCTV", "SIA Close Protection", "SIA Cash and Valuables in Transit", "SIA Key Holding", "Driving licence", "Other"]), t("number", "Licence number", true), { ...pick("source", "Where the details came from", ["The SIA public register", "The licence card, entered by hand"]), required: false, hint: "The passport shows which, so nobody mistakes typed details for a register check." }] },
+    fields: [{ ...pick("licenceType", "Type", [...siaTitles, "Driving licence", "Other"]), hint: "Close protection also covers door supervision and guarding; door supervision also covers guarding. Non-front line is for managers who never do the work." }, t("number", "Licence number", true), { ...pick("ldnFor", "Dispensation: the licence they applied for", siaLicences.filter((l) => l.frontLine).map((l) => l.title)), required: false, hint: "Only for a licence dispensation notice. It counts for up to five weeks from issue, only for this licence, and never for sole charge of children or vulnerable adults." }, { ...pick("source", "Where the details came from", ["The SIA public register", "The licence card, entered by hand"]), required: false, hint: "The passport shows which, so nobody mistakes typed details for a register check." }] },
   { id: "training", label: "Training", plural: "Training", prefix: "TRN", group: "Compliance", module: "compliance", manage: "compliance.manage", self: "read", person: true, expiry: "Refresher due", titleFrom: "course", ...checked,
     fields: [t("course", "Course", true), t("provider", "Provider"), date("completedOn", "Completed", true)] },
   { id: "right-to-work", label: "Right-to-work check", plural: "Right to work", prefix: "RTW", group: "Compliance", module: "compliance", manage: "compliance.manage", person: true, expiry: "Follow-up check due", titleFrom: "method", ...checked,

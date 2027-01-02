@@ -1,4 +1,5 @@
 import { addDays, fromLondon, localParts } from "./time.ts";
+import { activityOf, covers as licenceCovers, ldnTitle, licenceOf, siaAllows, siaProfile, type LicenceRecord } from "./sia.ts";
 import { averagingWeeks, weekHours, workingTimeConflicts, type Worked } from "./working-time.ts";
 
 /**
@@ -11,8 +12,12 @@ export type Conflict = { rule: string; message: string; blocking: boolean };
 export type Held = Worked & { id: string; siteId: string };
 export type Item = { kind: string; title: string; status: string; data: Record<string, unknown>; siteId: string | null; expires: string | null; /** For an SIA licence: when it was last found on the register. */ checked?: string | null };
 export type PersonFacts = { name: string; active: boolean; /** Applicant, onboarding, active, suspended or left. */ stage?: string; everySite: boolean; siteIds: readonly string[]; startsOn: string | null; endsOn: string | null; optedOut: boolean; others: readonly Held[]; items: readonly Item[]; /** ACS 4.2.1 and the SIA overseas criminal record check. */ employmentType?: string; overseasCheck?: string };
-/** `licenceType` "none" means work that needs no SIA licence, such as cleaning. */
-export type SiteFacts = { licenceType: string; inductionRequired: boolean; requiredTraining?: readonly string[]; noConditional?: boolean; vulnerable?: boolean; keyholding?: boolean; loneWorking?: boolean };
+/**
+ * `licenceType` is the licensable work done at the site (an activity from sia.ts, or an older licence name meaning the same), "" for any
+ * front line licence, or "none" for work that needs no SIA licence, such as cleaning. `inHouse` means the officers work for the business
+ * whose site it is, not supplied under a contract: then only door supervision needs a licence.
+ */
+export type SiteFacts = { licenceType: string; inHouse?: boolean; inductionRequired: boolean; requiredTraining?: readonly string[]; noConditional?: boolean; vulnerable?: boolean; keyholding?: boolean; loneWorking?: boolean };
 /** `people` and `compliance` say whether the organisation uses those modules. An empty register they never asked for must not stop a rota. */
 export type Rules = { permanentPresence: boolean; people: boolean; compliance: boolean; minRestHours: number; maxShiftHours: number; /** Days between checks on the SIA register. */ recheckDays?: number };
 export type Candidate = { siteId: string; start: Date; end: Date; breakMinutes: number; qualifications?: readonly string[]; /** Shifts to leave out, such as the one being changed. */ except?: readonly string[] };
@@ -56,6 +61,13 @@ export function judge(c: Candidate, f: PersonFacts, site: SiteFacts, rules: Rule
 /** What someone may do under a restriction, by type. Restrictions saved before types existed keep someone off a site. */
 export const restrictionTypes = ["Cannot work at this site", "Must work with a supervisor", "Cannot work alone", "Cannot work at vulnerable-client sites", "Cannot hold keys", "Cannot work a licensable role", "No access to sensitive areas", "Non-security duties only"] as const;
 const licensable = (site: SiteFacts) => site.licenceType !== "none";
+const isSia = (i: Item) => i.kind === "licence" && i.title.startsWith("SIA ");
+/** Someone's SIA licences and first aid, in the shape sia.ts reads. */
+export function siaOf(f: Pick<PersonFacts, "items">, today: string, recheckDays = 0) {
+  const licences: LicenceRecord[] = f.items.filter(isSia).map((i) => ({ title: i.title, status: i.status, number: String(i.data.number ?? ""), expires: i.expires, checked: i.checked ?? null, ldnFor: i.data.ldnFor ? String(i.data.ldnFor) : undefined, source: i.data.source ? String(i.data.source) : undefined }));
+  const firstAid = f.items.filter((i) => i.kind === "training" && /first aid|efaw|\bfaw\b/i.test(i.title)).map((i) => ({ title: i.title, status: i.status, expires: i.expires }));
+  return siaProfile(licences, firstAid, today, recheckDays);
+}
 /**
  * The papers and restrictions alone: licence, right to work, screening, training, inductions and restrictions, for one site over some days.
  * The rota asks this for every shift; the workforce passport asks it for every site, so both always agree.
@@ -76,8 +88,11 @@ export function paperConflicts(f: Pick<PersonFacts, "items" | "employmentType" |
   }
   if (rules.compliance) {
     if (licensable(site)) {
-      const licences = of("licence").filter((l) => l.title.startsWith("SIA ")), wanted = site.licenceType, right = licences.filter((l) => !wanted || l.title === wanted);
-      if (!right.some(covers)) { if (licences.length || wanted) stop("licence", wanted && !right.length ? `This site needs ${wanted}, and they do not have it on file.` : "Their SIA licence is not checked, or runs out before the shift ends."); else warn("licence", "No SIA licence is on file for them."); }
+      // Judged on the last day of the shift, so a licence or dispensation that ends part-way does not count.
+      const held = f.items.filter(isSia).filter((i) => i.status !== "withdrawn"), verdict = siaAllows(siaOf(f, last), activityOf(site.licenceType), { inHouse: site.inHouse, vulnerable: site.vulnerable });
+      const work = activityOf(site.licenceType), wouldCover = held.some((i) => work === "any" ? !!licenceOf(i.title)?.frontLine || i.title === ldnTitle : work !== "none" && (licenceCovers(i.title, work) || (i.title === ldnTitle && licenceCovers(String(i.data.ldnFor ?? ""), work))));
+      if (!verdict.ok) { if (wouldCover && !/vulnerable/.test(verdict.why)) stop("licence", "Their SIA licence is not checked, or runs out before the shift ends."); else if (held.length || site.licenceType) stop("licence", verdict.why); else warn("licence", "No SIA licence is on file for them."); }
+      else if (verdict.via === "ldn") warn("licence-dispensation", "They are working under an SIA licence dispensation notice. Tell the client, and make sure they carry the notice and company ID.");
     }
     for (const q of [...qualifications, ...(site.requiredTraining ?? [])]) if (!f.items.some((i) => ["training", "licence"].includes(i.kind) && i.title.toLowerCase() === q.toLowerCase() && covers(i))) stop("qualification", `This ${qualifications.includes(q) ? "shift" : "site"} needs ${q}, and theirs is missing, not checked, or runs out first.`);
     // Security work only: a worker engaged through a personal service company cannot be deployed (ACS 4.2.1), nor can anyone whose overseas check is outstanding.

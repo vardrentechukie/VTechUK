@@ -23,8 +23,8 @@ export async function loadSites(db: PoolClient, ids: readonly string[]): Promise
   return new Map((await db.query(`select ${siteColumns} from sites where id = any($1::uuid[])`, [ids])).rows.map((s) => [s.id as string, siteFacts(s)]));
 }
 /** The columns and shape every rule that looks at a site needs. */
-export const siteColumns = "id, name, licence_type, induction_required, required_training, no_conditional, vulnerable, keyholding, lone_minutes";
-export const siteFacts = (s: Record<string, unknown>): SiteFacts => ({ licenceType: String(s.licence_type ?? ""), inductionRequired: s.induction_required === true, requiredTraining: (s.required_training as string[]) ?? [], noConditional: s.no_conditional === true, vulnerable: s.vulnerable === true, keyholding: s.keyholding === true, loneWorking: s.lone_minutes !== null && s.lone_minutes !== undefined });
+export const siteColumns = "id, name, licence_type, induction_required, required_training, no_conditional, vulnerable, keyholding, lone_minutes, sia_in_house";
+export const siteFacts = (s: Record<string, unknown>): SiteFacts => ({ licenceType: String(s.licence_type ?? ""), inHouse: s.sia_in_house === true, inductionRequired: s.induction_required === true, requiredTraining: (s.required_training as string[]) ?? [], noConditional: s.no_conditional === true, vulnerable: s.vulnerable === true, keyholding: s.keyholding === true, loneWorking: s.lone_minutes !== null && s.lone_minutes !== undefined });
 /** Several people against one shift, or one person against it. */
 export async function checkPeople(db: PoolClient, people: readonly string[], c: Candidate, rules: Rules): Promise<Map<string, Conflict[]>> {
   const facts = await loadFacts(db, people, c.start, c.end, rules), site = (await loadSites(db, [c.siteId])).get(c.siteId);

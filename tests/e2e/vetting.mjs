@@ -20,7 +20,7 @@ let token = "", doorT = "";
 
 await step("templates: suggested ones are added once, for people who manage compliance only", async () => {
   no(await marcus.act("screening_template.suggested", {}), 403);
-  assert.equal(ok(await priya.act("screening_template.suggested", {})).added, 11); assert.equal(ok(await priya.act("screening_template.suggested", {})).added, 0);
+  assert.equal(ok(await priya.act("screening_template.suggested", {})).added, 13); assert.equal(ok(await priya.act("screening_template.suggested", {})).added, 0);
   doorT = (await one("select id from screening_templates where name = 'Door supervisor'")).id;
   no(await priya.act("screening_template.save", { name: "Door supervisor" }), 409, /already/);
 });
