@@ -22,7 +22,7 @@
     "@google-cloud/storage": "^9.1.0",
     "@google/genai": "^3.12.0",
     "@noble/hashes": "^2.5.1",
-    "@simplewebauthn/browser": "^13.3.0",
+    "@simplewebauthn/browser": "^14.2.0",
     "@simplewebauthn/server": "^13.3.3",
     "google-auth-library": "^11.4.1",
     "idb": "^8.0.4",
