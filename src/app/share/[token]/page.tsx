@@ -7,7 +7,7 @@ import { SiteReportView } from "@/components/site-report";
 import { Head } from "@/components/ui";
 import { openShare, shareCookie } from "@/server/evidence";
 import { callerAddress } from "@/server/web";
-export const metadata: Metadata = { title: "Shared with you", referrer: "no-referrer" };
+export const metadata: Metadata = { robots: { index: false, follow: false }, title: "Shared with you", referrer: "no-referrer" };
 export const dynamic = "force-dynamic";
 export default async function Share({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params, s = await openShare(decodeURIComponent(token), callerAddress(new Request("http://local", { headers: await headers() })), (await cookies()).get(shareCookie)?.value, false);

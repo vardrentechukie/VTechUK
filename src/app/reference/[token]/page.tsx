@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { ReferenceForm } from "@/components/apply-form";
 import { dateText } from "@/domain/time";
 import { openReference } from "@/server/recruit";
-export const metadata: Metadata = { title: "Give a reference", referrer: "no-referrer", robots: { index: false } };
+export const metadata: Metadata = { title: "Give a reference", referrer: "no-referrer", robots: { index: false, follow: false } };
 export const dynamic = "force-dynamic";
 export default async function Reference({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params, r = await openReference(decodeURIComponent(token));

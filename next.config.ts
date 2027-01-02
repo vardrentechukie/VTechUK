@@ -18,6 +18,9 @@ const config: NextConfig = {
     // A link for choosing a password must not travel on to anywhere else.
     { source: "/login/new", headers: [{ key: "Referrer-Policy", value: "no-referrer" }] },
     { source: "/sw.js", headers: [{ key: "Cache-Control", value: "no-cache" }] },
+    // Private and token routes are never indexed, whatever a page says. The platform console is not indexed at all.
+    ...["/office", "/field", "/control", "/client", "/platform", "/login", "/api", "/share", "/vetting", "/reference", "/messages", "/records", "/apply", "/notice", "/demo"].flatMap((r) => [r, `${r}/:path*`]).map((source) => ({ source, headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }] })),
+    ...(process.env.SURFACE === "platform" ? [{ source: "/:path*", headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }] }] : []),
   ],
 };
 export default config;

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { ApplyForm } from "@/components/apply-form";
 import { applyPage } from "@/server/recruit";
 import { organisationForRequest } from "@/server/tenant/current-tenant";
-export const metadata: Metadata = { title: "Apply for a job", referrer: "no-referrer" };
+export const metadata: Metadata = { robots: { index: false, follow: false }, title: "Apply for a job", referrer: "no-referrer" };
 export const dynamic = "force-dynamic";
 /** A company's public job application page, on its own Vardren address (or with ?org= its company code). */
 export default async function Apply({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {

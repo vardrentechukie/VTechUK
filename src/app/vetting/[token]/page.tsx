@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { CandidatePortal, type PortalData } from "@/components/candidate-portal";
 import { openPortal } from "@/server/candidate";
-export const metadata: Metadata = { title: "Your vetting", referrer: "no-referrer", robots: { index: false } };
+export const metadata: Metadata = { title: "Your vetting", referrer: "no-referrer", robots: { index: false, follow: false } };
 export const dynamic = "force-dynamic";
 /** The page a person being vetted fills in. The link is the key; it reaches only their own case. */
 export default async function Vetting({ params }: { params: Promise<{ token: string }> }) {

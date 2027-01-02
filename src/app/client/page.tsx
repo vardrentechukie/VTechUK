@@ -11,7 +11,7 @@ import { SentFormView } from "@/components/sent-form";
 import { SiteReportView } from "@/components/site-report";
 import { Empty, Head, Panel, pounds } from "@/components/ui";
 import { clientHome } from "@/server/clients";
-export const metadata: Metadata = { title: "Client account", referrer: "no-referrer" };
+export const metadata: Metadata = { robots: { index: false, follow: false }, title: "Client account", referrer: "no-referrer" };
 export const dynamic = "force-dynamic";
 const good = (v?: string) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : null);
 export default async function ClientPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {

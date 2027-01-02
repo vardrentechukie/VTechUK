@@ -6,7 +6,7 @@ import { facilitiesIncluded, included, price } from "@/config/plans";
 import { StartForm } from "@/components/start-form";
 import { pounds } from "@/components/ui";
 import { startOpen } from "@/server/signup";
-export const metadata: Metadata = { title: "Get Vardren", robots: { index: true } };
+export const metadata: Metadata = { title: { absolute: "Get Vardren: Security and FM Software for the UK" }, description: "Ask for a Vardren account for your security or facilities management company. Tell us about your officers and sites, and we will be in touch.", alternates: { canonical: "/start" }, robots: { index: true, follow: true } };
 export const dynamic = "force-dynamic";
 export default function Start() {
   if (!startOpen()) notFound();

@@ -10,7 +10,7 @@ import { FieldTabs } from "@/components/field-tabs";
 import { Bell } from "lucide-react";
 import { localParts } from "@/domain/time";
 
-export const metadata: Metadata = { title: "Field" };
+export const metadata: Metadata = { robots: { index: false, follow: false }, title: "Field" };
 export const dynamic = "force-dynamic";
 const pages = ["/field", "/field/report", "/field/patrol", "/field/shifts", "/field/me", ...Object.entries(recordTypeDefs).filter(([, d]) => "field" in d).map(([t]) => `/field/report/${t}`)];
 export default async function FieldLayout({ children }: { children: React.ReactNode }) {

@@ -16,6 +16,9 @@ export function proxy(req: NextRequest) {
       headers.set(TENANT_HOST_HEADER, r.hostname);
     }
   }
-  return NextResponse.next({ request: { headers } });
+  const res = NextResponse.next({ request: { headers } });
+  // A company's own address is a sign-in and a workspace, never a page for search engines.
+  if (headers.has(TENANT_HOST_HEADER)) res.headers.set("X-Robots-Tag", "noindex, nofollow");
+  return res;
 }
 export const config = { matcher: ["/((?!_next/|brand/|icons/|sw.js|offline.html|manifest.webmanifest).*)"] };

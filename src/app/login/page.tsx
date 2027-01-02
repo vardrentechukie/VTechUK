@@ -7,7 +7,7 @@ import { SignIn } from "./sign-in";
 import { notFound } from "next/navigation";
 import { hostTenant } from "@/server/tenant/current-tenant";
 
-export const metadata: Metadata = { title: "Sign in" };
+export const metadata: Metadata = { robots: { index: false, follow: false }, title: "Sign in" };
 export const dynamic = "force-dynamic";
 /** Settings are read when the page is served, so one built image runs in every environment. */
 export default async function Login({ searchParams }: { searchParams: Promise<{ next?: string; platform?: string; changed?: string }> }) {

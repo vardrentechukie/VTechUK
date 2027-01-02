@@ -3,7 +3,7 @@ import { Frame } from "@/components/shell";
 import { platformSignedIn } from "@/server/principal";
 import { platformNoticeGate } from "@/server/data-protection";
 import { DpGate } from "@/components/dp-gate";
-export const metadata: Metadata = { title: "Platform console" };
+export const metadata: Metadata = { robots: { index: false, follow: false }, title: "Platform console" };
 export const dynamic = "force-dynamic";
 export default async function PlatformLayout({ children }: { children: React.ReactNode }) {
   const a = await platformSignedIn(), gate = await platformNoticeGate(a);

@@ -12,11 +12,14 @@ export const brand = {
   /** Primary tagline. */
   tagline: "Built from frontline experience.",
   /** Product positioning. */
-  positioning: "The complete workforce and operations platform for security companies, with facilities management alongside.",
+  positioning: "The complete UK security and facilities management operations platform.",
   /** The two bundles Vardren is sold as. Facilities management is a module switched on per organisation. */
   bundles: { security: "Vardren Security: rota, vetting, patrols, incidents and pay for security teams.", securityFm: "Vardren Security + FM: everything in Security, plus statutory maintenance, work orders, permits to work and building compliance, on one site record." },
   /** Short descriptor used beside the wordmark and in metadata. */
-  descriptor: "Workforce and operations management for security companies.",
+  descriptor: "Security and facilities management operations platform for UK companies.",
+  /** For search results and share cards. Title up to 60 characters, description 120 to 160. */
+  seoTitle: "Vardren | UK Security & Facilities Management Software",
+  seoDescription: "Run shifts, BS 7858 vetting, SIA ACS, Martyn's Law, statutory PPM, permits to work and incidents in one UK platform. Book a demo with Vardren.",
   promise: "Less administration. Better-connected teams. More time for security.",
   /** Development began in 2026. This is not an incorporation date. */
   developmentStarted: 2026,
