@@ -6,6 +6,7 @@ import { appPool, withTenant } from "./db";
 import { remindIncidentActions, remindRiddor, sweepIncidentRules } from "./incidents";
 import { chaseFacilities, sweepPermits } from "./fm";
 import { chaseDataProtection, sweepBreaches } from "./data-protection";
+import { sweepAutoApprove } from "./pay-exception";
 import { reviewTwelveWeeks } from "./people";
 import { remindLicences } from "./licences";
 import { sendOutbox } from "./outbox";
@@ -32,7 +33,7 @@ export const jobs: Record<string, (org: string) => Promise<Record<string, number
   daily: async (org) => ({ ...(await withTenant(org, async (db) => {
     // Messages that never went out can be tried again for a week. After that their contents are cleared.
     await db.query("update outbox set payload = '{}'::jsonb where status = 'failed' and created_at < now() - interval '7 days'");
-    return { ...(await sweepExpiries(db, org)), reports: await prepareReports(db, org), rota: await extendStanding(db, org), licencesDue: await remindLicences(db, org), incidentActions: await remindIncidentActions(db, org), referenceReminders: await remindReferences(db, org), ...(await chaseVetting(db, org)), ...(await chaseFacilities(db, org)), riddorReminders: await remindRiddor(db, org), hoursToReview: await reviewTwelveWeeks(db, org), ...(await chaseDataProtection(db, org)) };
+    return { ...(await sweepExpiries(db, org)), reports: await prepareReports(db, org), rota: await extendStanding(db, org), licencesDue: await remindLicences(db, org), incidentActions: await remindIncidentActions(db, org), referenceReminders: await remindReferences(db, org), ...(await chaseVetting(db, org)), ...(await chaseFacilities(db, org)), riddorReminders: await remindRiddor(db, org), hoursToReview: await reviewTwelveWeeks(db, org), ...(await chaseDataProtection(db, org)), ...Object.fromEntries(Object.entries(await sweepAutoApprove(db, org)).map(([k, v]) => [`autoApprove_${k}`, v])) };
   })), /* On its own, so that a problem deleting can never undo the morning's work. */ deleted: await withTenant(org, (db) => applyRetention(db, org)) }),
 };
 

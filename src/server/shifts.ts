@@ -1,5 +1,6 @@
 import "server-only";
 import { raiseWorkOrder } from "./fm";
+import { autoApproveShift } from "./pay-exception";
 import { randomInt, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -87,6 +88,8 @@ const finish = action(timed, async ({ p, db, audit }, { id, at }) => {
   const worked = Math.max(0, Math.round((when.getTime() - from) / 60_000) - s.break_minutes);
   await db.query("update shifts set status = 'finished', finished_at = $2, worked_minutes = $3 where id = $1", [id, when, worked]);
   await audit("shift.finished", { type: "shift", id }, { at: when, workedMinutes: worked });
+  // On sites that approve clean shifts automatically, this one is checked now.
+  await autoApproveShift(db, p.organisationId, id, checks.filter((c) => c.late).length);
 });
 const approve = action(z.object({ id: z.uuid(), workedMinutes: z.coerce.number().int().min(0).max(1440), reason: z.string().trim().max(300).default("") }), async ({ p, db, audit }, i) => {
   need(p, "workforce.manage");

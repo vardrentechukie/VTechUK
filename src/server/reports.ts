@@ -1,7 +1,8 @@
 import "server-only";
+import { priceBillableShift } from "@/domain/invoice";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { amountForMinutes, pickRate, poundsToPence, type RateRecord } from "@/domain/pay-calc";
+import { amountForMinutes, percentOfMultiplier, pickRate, poundsToPence, type RateRecord } from "@/domain/pay-calc";
 import { bankHolidays, type Region } from "@/domain/bank-holidays";
 import { premiumMinutes, type PremiumRules } from "@/domain/premiums";
 import { incidentKinds, worth, type IncidentDetails, type IncidentKind } from "@/domain/incident";
@@ -127,7 +128,7 @@ export const exportCsv = (p: Principal, what: string, from: string, to: string) 
 
 export type Profit = {
   site: string; siteId: string; client: string; contractId: string; contracted: number; delivered: number; invoiced: number;
-  chargePence: number | null; payPence: number; costPence: number; marginPence: number | null; marginPercent: number | null; unpriced: number;
+  chargePence: number | null; payPence: number; costPence: number; marginPence: number | null; marginPercent: number | null; unpriced: number; costCentre?: string;
 };
 /**
  * Whether each contract makes money: hours delivered at the contract's charge rate, against what those hours cost in pay. Pay is worked out the
@@ -154,13 +155,20 @@ export const profitability = (p: Principal, from: string, to: string) => inTenan
     if (!days) continue;
     rows.set(c.id, { site: c.site, siteId: c.site_id, client: String(c.data.client ?? ""), contractId: c.id, contracted: Math.round((Number(c.data.weeklyHours ?? 0) * days * 60) / 7), delivered: 0, invoiced: 0, chargePence: c.data.chargeRate ? 0 : null, payPence: 0, costPence: 0, marginPence: null, marginPercent: null, unpriced: 0 });
   }
+  const charge = (await db.query("select lower(c.title) as client, r.site_id, r.hourly_pence, r.night_multiplier as night, r.weekend_multiplier as weekend, r.holiday_multiplier as holiday, r.overtime_multiplier as overtime, to_char(r.starts_on, 'YYYY-MM-DD') as starts_on from charge_rates r join items c on c.id = r.client_id where r.active order by (r.site_id is null), r.starts_on desc")).rows;
+  const centres = new Map((await db.query("select id, cost_centre from sites")).rows.map((x) => [x.id as string, x.cost_centre as string]));
+  for (const r of rows.values()) r.costCentre = centres.get(r.siteId) ?? "";
   let overlapping = 0;
   for (const h of shifts) {
     const day = localParts(h.starts_at).date, fits = contracts.filter((c) => c.site_id === h.site_id && live(c, day) && rows.has(c.id));
     if (fits.length !== 1) { if (fits.length > 1) overlapping += 1; continue; }
     const r = rows.get(fits[0].id)!, c = fits[0];
     r.delivered += h.minutes; if (h.invoiced) r.invoiced += h.minutes;
-    if (r.chargePence !== null) r.chargePence += amountForMinutes(h.minutes, poundsToPence(String(c.data.chargeRate), "Charge rate"));
+    // A charge rate for this client is used first, with its enhancements; otherwise the contract's own rate.
+    const cr = charge.find((x) => x.client === String(c.data.client ?? "").toLowerCase() && (x.site_id === h.site_id || !x.site_id) && x.starts_on <= day);
+    if (cr) { const prem = premiumMinutes(h.began, h.ended, h.minutes, { night: percentOfMultiplier(cr.night), weekend: percentOfMultiplier(cr.weekend), holiday: percentOfMultiplier(cr.holiday) }, rules), by = (l: string) => prem.find((x) => x.label.toLowerCase().includes(l))?.minutes ?? 0;
+      r.chargePence = (r.chargePence ?? 0) + priceBillableShift({ minutes: h.minutes, overtime: h.overtime ? h.minutes : 0, holiday: by("holiday"), night: by("night"), weekend: by("weekend") }, { hourlyPence: cr.hourly_pence, nightPercent: percentOfMultiplier(cr.night), weekendPercent: percentOfMultiplier(cr.weekend), holidayPercent: percentOfMultiplier(cr.holiday), overtimePercent: percentOfMultiplier(cr.overtime), calloutFlatPence: 0 }).pence; }
+    else if (r.chargePence !== null) r.chargePence += amountForMinutes(h.minutes, poundsToPence(String(c.data.chargeRate), "Charge rate"));
     const rate = pickRate(rates, { id: h.person_id, jobTitle: people.get(h.person_id) ?? null }, day, h.site_id);
     if (!rate) { r.unpriced += 1; continue; }
     let pay = amountForMinutes(h.minutes, rate.ratePence, h.overtime ? rate.overtimePercent ?? 100 : 100);

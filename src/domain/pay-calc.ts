@@ -8,7 +8,7 @@ import { AmountError, toMinutes, toPence } from "./payroll-math.ts";
 
 /** `pay` counts towards gross pay. `reimbursement` is paid back to the employee (for example expenses). `deduction` is an agreed or authorised amount taken from pay. */
 export type ElementKind = "pay" | "reimbursement" | "deduction";
-export type ElementCode = "regular" | "premium" | "overtime" | "allowance" | "expense" | "deduction" | "adjustment";
+export type ElementCode = "regular" | "premium" | "overtime" | "allowance" | "expense" | "deduction" | "adjustment" | "holiday";
 export type Source = { collection: string; id: string; reference: string };
 export type PayElement = {
   id: string;
@@ -137,4 +137,47 @@ export function poundsToPence(value: string, label: string): number {
   if (!/^\d{1,8}(\.\d{1,2})?$/.test(value.trim())) throw new AmountError(`${label} must be an amount in pounds with at most two decimal places.`);
   const [pounds, pence = ""] = value.trim().split(".");
   return Number(pounds) * 100 + Number(pence.padEnd(2, "0"));
+}
+
+// ------------------------------------------------------------------------------------------------------------ Weekly overtime bands
+export type OvertimeBand = { name: string; afterWeeklyMinutes: number; /** 125 means 1.25 times the basic rate. */ percent: number };
+export type BandSegment = { name: string; minutes: number; percent: number };
+/**
+ * Splits one week's minutes into the basic part and each band above its threshold, in whole minutes, so the parts always add up to the total.
+ * Bands are applied in order of their thresholds; a band with the same threshold as another replaces it.
+ */
+export function splitWeeklyOvertimeBands(totalWeeklyMinutes: number, bands: readonly OvertimeBand[]): BandSegment[] {
+  const total = Math.max(0, Math.floor(totalWeeklyMinutes));
+  const sorted = [...new Map([...bands].sort((a, b) => a.afterWeeklyMinutes - b.afterWeeklyMinutes).map((b) => [b.afterWeeklyMinutes, b])).values()];
+  const out: BandSegment[] = [];
+  let from = 0, name = "Basic", percent = 100;
+  for (const b of sorted) {
+    const upTo = Math.min(total, Math.max(from, b.afterWeeklyMinutes));
+    if (upTo > from) out.push({ name, minutes: upTo - from, percent });
+    from = Math.max(from, upTo); name = b.name; percent = b.percent;
+    if (from >= total) break;
+  }
+  if (total > from) out.push({ name, minutes: total - from, percent });
+  return out;
+}
+
+// --------------------------------------------------------------------------------------------------------------------- Holiday pay
+export type HolidayBasis = "fixed" | "irregular_accrued" | "rolled_up_1207";
+export const holidayBases: Record<HolidayBasis, string> = { fixed: "Fixed hours: 5.6 weeks a year", irregular_accrued: "Irregular hours: 12.07% built up", rolled_up_1207: "Irregular hours: 12.07% paid with wages (rolled-up)" };
+/** Rolled-up holiday pay is lawful only for irregular-hours and part-year workers, for leave years starting on or after 1 April 2024. */
+export const rolledUpWarning = "Rolled-up holiday pay is only lawful for irregular-hours and part-year workers. Do not use it for anyone with fixed hours.";
+export type HolidayPay = { basis: HolidayBasis; payNowPence: number; accruedPence: number; accruedMinutes: number; note: string };
+/** Holiday pay for a period's eligible pay, in whole pence and minutes. 12.07% is 5.6 weeks divided by the 46.4 weeks worked. */
+export function calculateHolidayPay(grossEligiblePence: number, workedMinutes: number, basis: HolidayBasis): HolidayPay {
+  const pence = Math.round((Math.max(0, grossEligiblePence) * 1207) / 10000), minutes = Math.floor((Math.max(0, workedMinutes) * 1207) / 10000);
+  if (basis === "rolled_up_1207") return { basis, payNowPence: pence, accruedPence: 0, accruedMinutes: 0, note: "12.07% of eligible pay, paid with wages and shown separately on the statement." };
+  if (basis === "irregular_accrued") return { basis, payNowPence: 0, accruedPence: pence, accruedMinutes: minutes, note: "12.07% of hours worked, built up to be taken as paid leave." };
+  return { basis, payNowPence: 0, accruedPence: 0, accruedMinutes: 0, note: "5.6 weeks a year (28 days for five days a week), paid when leave is taken." };
+}
+/** A multiplier stored as a number such as 1.25, as whole percent. */
+export const percentOfMultiplier = (m: unknown) => Math.round(Number(m) * 100);
+/** The band minutes that fall inside one shift, given the minutes already worked earlier in the same week. Basic minutes are left out. */
+export function bandShare(minutesBefore: number, shiftMinutes: number, bands: readonly OvertimeBand[]): BandSegment[] {
+  const before = new Map(splitWeeklyOvertimeBands(minutesBefore, bands).map((s) => [s.name, s.minutes]));
+  return splitWeeklyOvertimeBands(minutesBefore + shiftMinutes, bands).map((s) => ({ ...s, minutes: s.minutes - (before.get(s.name) ?? 0) })).filter((s) => s.minutes > 0 && s.name !== "Basic");
 }
