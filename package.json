@@ -17,7 +17,7 @@
     "db:seed:dev": "node scripts/seed-dev.mjs"
   },
   "dependencies": {
-    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^6.0.1",
     "@fontsource/poppins": "^5.3.1",
     "@google-cloud/storage": "^9.1.0",
     "@google/genai": "^3.12.0",
