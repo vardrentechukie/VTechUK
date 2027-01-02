@@ -14,7 +14,9 @@ const now = () => slotAt(Date.now()), at = (secret, off = 0) => codeFor(fromBase
 /** Lets a used code be followed by another without waiting 30 seconds. */
 const rewind = (email) => db.query("update logins set totp_step = 0 where person_id = (select id from people where email = $1)", [email]);
 const ruth = "ruth@harbour.example", marcus = "marcus@harbour.example", good = "copper-lantern-fjord", better = "seven quiet harbours";
-let secret, codes, ruthIn;
+let secret, codes, ruthIn, marcusSecret;
+/** Marcus has an app too now, so his sign-in takes a code. */
+const marcusIn = async () => { await db.query("update logins set totp_step = 0, code_failed = 0 where person_id = (select id from people where email = $1)", [marcus]); return as((await send("/code", { token: ok(await enter(marcus, good)).token, code: at(marcusSecret) })).cookie); };
 
 await step("choosing a password from an emailed link: it works once, and weak or guessable ones are refused", async () => {
   no(await enter(ruth, good), 401); await db.query("delete from outbox"); await ask(ruth); const t = await link(ruth);
@@ -28,15 +30,15 @@ await step("asking for a link says the same for people who are not there, and an
   const first = await link(marcus); await ask(marcus); const second = await link(marcus); assert.notEqual(first, second); ok(await send("/password", { token: second, password: good })); no(await send("/password", { token: first, password: better }), 410);
   await ask(marcus); await db.query("update sign_in_steps set expires_at = now() - interval '1 second'"); no(await send("/password", { token: await link(marcus), password: better }), 410);
 });
-await step("an administrator cannot get in without setting up an authenticator app, and an officer can", async () => {
+await step("nobody gets in without a second step, officers included: each is taken through setting up an app", async () => {
   const r = ok(await enter(ruth, good)); assert.equal(r.step, "enrol"); assert.equal((await enter(ruth, good)).cookie, undefined); secret = r.secret; assert.match(r.address, /^otpauth:\/\/totp\/Vardren/);
   no(await send("/code", { token: r.token, code: "000000" }), 401, /not right/); const done = await send("/code", { token: r.token, code: at(secret) }); codes = ok(done).recovery; assert.equal(codes.length, 10); assert.equal(new Set(codes).size, 10); assert.equal(done.data.home, "/office"); assert.equal(done.data.cookie, undefined);
-  assert.match(done.rules, /HttpOnly/i); assert.match(done.rules, /SameSite=lax/i); ruthIn = as(done.cookie); assert.equal((await ruthIn.get("/office")).status, 200); const officer = await enter(marcus, good); assert.equal(officer.data.home, "/field"); assert.equal((await as(officer.cookie).get("/field")).status, 200);
+  assert.match(done.rules, /HttpOnly/i); assert.match(done.rules, /SameSite=lax/i); ruthIn = as(done.cookie); assert.equal((await ruthIn.get("/office")).status, 200); const o = ok(await enter(marcus, good)); assert.equal(o.step, "enrol", "officers set up a second step too"); marcusSecret = o.secret; assert.equal(o.cookie, undefined); const officer = await send("/code", { token: o.token, code: at(o.secret) }); assert.equal(ok(officer).home, "/field"); assert.equal((await as(officer.cookie).get("/field")).status, 200);
   const row = JSON.stringify((await db.query("select * from logins")).rows); assert.ok(!row.includes(secret)); for (const c of codes) assert.ok(!row.includes(c.replaceAll("-", "")));
 });
 await step("a code works once, even when it is sent twenty times at the same moment", async () => {
   await rewind(ruth); const a = []; for (let i = 0; i < 20; i += 1) a.push(await enter(ruth, good)); const code = at(secret), t = a.map((x) => ok(x).token); assert.ok(a.every((x) => x.data.step === "code" && !x.cookie));
-  await db.query("delete from rate_limits"); const r = await Promise.all(t.map((token) => fetch(`${base}/api/session/code`, { method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ token, code }) }).then((x) => x.status))); assert.equal(r.filter((x) => x === 200).length, 1, r.join()); assert.equal((await one("select code_locked_until > now() as l from logins where totp_on_at is not null")).l, true, "nineteen wrong codes switch codes off");
+  await db.query("delete from rate_limits"); const r = await Promise.all(t.map((token) => fetch(`${base}/api/session/code`, { method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ token, code }) }).then((x) => x.status))); assert.equal(r.filter((x) => x === 200).length, 1, r.join()); assert.equal((await one("select code_locked_until > now() as l from logins where totp_on_at is not null and person_id = (select id from people where email = 'ruth@harbour.example')")).l, true, "nineteen wrong codes switch codes off");
   await db.query("update logins set code_locked_until = null, code_failed = 0");
 });
 await step("wrong codes: five to a sign-in, then ten in all switch codes off, and signing in again does not start the count afresh", async () => {
@@ -67,15 +69,15 @@ await step("your own sign-in: change the password, end other sessions, replace t
   no(await a.act("me.password", { current: "not this one", password: better, again: better }), 400, /current password/); no(await a.act("me.password", { current: good, password: better, again: good }), 400, /different/); no(await a.act("me.password", { current: good, password: good, again: good }), 400, /already/);
   ok(await a.act("me.sessions.end", {})); assert.equal((await b.get("/office")).status, 307); assert.equal((await a.get("/office")).status, 200);
   await db.query("update sessions set auth_at = now() - interval '20 minutes'"); for (const [name, body] of [["me.password", { current: good, password: better, again: better }], ["me.app.start", {}], ["me.codes", {}], ["me.app.remove", {}]]) no(await a.act(name, body), 403, /reauth/);
-  const c = await fresh(); no(await c.act("me.app.remove", {}), 403, /has to use/); const s = ok(await c.act("me.app.start", {})); no(await c.act("me.app.confirm", { token: s.token, code: "000000" }), 400); const swapped = ok(await c.act("me.app.confirm", { token: s.token, code: at(s.secret) })).recovery; assert.equal(swapped.length, 10); assert.equal((await a.get("/office")).status, 307);
+  const c = await fresh(); no(await c.act("me.app.remove", {}), 403, /needs a second step/); const s = ok(await c.act("me.app.start", {})); no(await c.act("me.app.confirm", { token: s.token, code: "000000" }), 400); const swapped = ok(await c.act("me.app.confirm", { token: s.token, code: at(s.secret) })).recovery; assert.equal(swapped.length, 10); assert.equal((await a.get("/office")).status, 307);
   await rewind(ruth); const t = ok(await enter(ruth, good)).token; no(await send("/code", { token: t, code: at(secret) }), 401); no(await send("/code", { token: t, code: codes[3] }), 401); secret = s.secret; codes = ok(await c.act("me.codes", {})).recovery; no(await send("/code", { token: t, code: swapped[0] }), 401);
   ok(await c.act("me.password", { current: good, password: better, again: better })); assert.equal((await c.get("/office")).status, 307); assert.equal((await enter(ruth, good)).status, 401); assert.equal(ok(await enter(ruth, better)).step, "code");
 });
 await step("a session ends when unused, when it is old, when they leave and when the organisation is suspended", async () => {
   const get = async () => { await rewind(ruth); await db.query("update logins set code_failed = 0"); return as((await send("/code", { token: ok(await enter(ruth, better)).token, code: at(secret) })).cookie); }, dead = async (u) => assert.equal((await u.get("/office")).status, 307), live = async (u) => assert.equal((await u.get("/office")).status, 200);
-  let u = await get(); await live(u); await db.query("update sessions set seen_at = now() - interval '119 minutes'"); await live(u); await db.query("update sessions set seen_at = now() - interval '121 minutes'"); await dead(u); const m = as((await enter(marcus, good)).cookie); await db.query("update sessions set seen_at = now() - interval '5 hours'"); assert.equal((await m.get("/field")).status, 200);
+  let u = await get(); await live(u); await db.query("update sessions set seen_at = now() - interval '119 minutes'"); await live(u); await db.query("update sessions set seen_at = now() - interval '121 minutes'"); await dead(u); const m = await marcusIn(); await db.query("update sessions set seen_at = now() - interval '5 hours'"); assert.equal((await m.get("/field")).status, 200);
   u = await get(); await db.query("update sessions set expires_at = now()"); await dead(u); u = await get(); await db.query("update organisations set status = 'suspended' where id = $1", [harbour]); await dead(u); assert.equal((await enter(ruth, better)).status, 401); await db.query("update organisations set status = 'active' where id = $1", [harbour]); await live(u);
-  const x = as((await enter(marcus, good)).cookie), colin = await login("harbour", "colin@harbour.example"), p = await one("select * from people where email = $1", [marcus]), save = (active) => colin.act("person.update", { id: p.id, displayName: p.display_name, jobTitle: p.job_title, role: p.role, siteIds: p.site_ids, active }); ok(await save(false)); assert.equal((await x.get("/field")).status, 307); assert.equal((await enter(marcus, good)).status, 401); ok(await save(true)); assert.equal((await x.get("/field")).status, 307, "coming back does not revive old sessions"); ok(await enter(marcus, good));
+  const x = await marcusIn(), colin = await login("harbour", "colin@harbour.example"), p = await one("select * from people where email = $1", [marcus]), save = (active) => colin.act("person.update", { id: p.id, displayName: p.display_name, jobTitle: p.job_title, role: p.role, siteIds: p.site_ids, active }); ok(await save(false)); assert.equal((await x.get("/field")).status, 307); assert.equal((await enter(marcus, good)).status, 401); ok(await save(true)); assert.equal((await x.get("/field")).status, 307, "coming back does not revive old sessions"); ok(await enter(marcus, good));
 });
 await step("an administrator can remove someone's lost authenticator, but not their own, and nobody else can", async () => {
   const colin = await login("harbour", "colin@harbour.example"), priya = await login("harbour", "priya@harbour.example"), id = (await one("select id from people where email = $1", [ruth])).id, own = (await one("select id from people where email = 'colin@harbour.example'")).id;
@@ -98,8 +100,11 @@ await step("a first administrator's temporary password: 24 hours, replaced once,
     no(await set(first, id), 409, /of their own/); no(await set(first, harbour), 409); assert.doesNotMatch((await ops.get(`/platform/org/${id}`)).data, /First administrator/);
   } finally { await into(harbour); }
 });
-await step("one officer can be asked for an authenticator app, and a sign-in from before that stops working", async () => {
-  const who = "siobhan@harbour.example"; await ask(who); ok(await send("/password", { token: await link(who), password: good })); const x = as((await enter(who, good)).cookie); assert.equal((await x.get("/field/shifts")).status, 200);
-  await db.query("update people set mfa_required = true where email = $1", [who]); assert.equal((await x.get("/field/shifts")).status, 307); const r = ok(await enter(who, good)); assert.equal(r.step, "enrol"); await db.query("update people set mfa_required = false where email = $1", [who]);
+await step("an officer's sign-in from before every role needed a second step stops working, and they are asked to set one up", async () => {
+  const who = "siobhan@harbour.example"; await ask(who); ok(await send("/password", { token: await link(who), password: good }));
+  const secret2 = "old-session-" + Date.now(), id = (await one("select id from people where email = $1", [who])).id;
+  await db.query("insert into sessions (token_hash, person_id, second_factor, method, device, expires_at) values (encode(sha256($1::bytea), 'hex'), $2, false, 'password', 'test', now() + interval '1 hour')", [secret2, id]);
+  assert.equal((await as(`vardren_session=${harbour}.${secret2}`).get("/field/shifts")).status, 307, "a session without a second step no longer counts");
+  assert.equal(ok(await enter(who, good)).step, "enrol");
 });
 await db.end(); finish();

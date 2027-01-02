@@ -828,3 +828,29 @@ body { background: var(--desk); }
 .bars { display: flex; align-items: flex-end; gap: 4px; height: 90px; } .bars span { flex: 1; background: var(--text-primary); border-radius: 4px 4px 0 0; min-height: 2px; } .bars span.zero { background: var(--line); }
 .drill { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } .drill .arrow { color: var(--text-secondary); }
 @media print { .timeline > li { break-inside: avoid; } }
+
+/* The data protection notice: a modal over everything until it is acknowledged. Full screen on a phone, readable with a thumb. */
+dialog.dpgate { width: min(720px, calc(100vw - 32px)); max-height: min(88vh, 900px); padding: 0; border: 1px solid var(--edge); border-radius: 24px; background: var(--card); color: var(--text-primary, inherit); box-shadow: 0 30px 80px -20px rgb(0 0 0 / 0.5); display: flex; flex-direction: column; overflow: hidden; }
+dialog.dpgate:not([open]) { display: none; }
+dialog.dpgate::backdrop { background: rgb(0 0 0 / 0.72); }
+.dpgate-head { padding: 22px 24px 14px; border-bottom: 1px solid var(--edge); }
+.dpgate-head h2 { margin: 4px 0 6px; font-size: 22px; line-height: 1.25; }
+.dpgate-body { padding: 16px 24px; overflow-y: auto; flex: 1; font-size: 15px; line-height: 1.6; }
+.dpgate-body:focus-visible { outline: 3px solid #000; outline-offset: -3px; }
+.dpgate-body h3 { margin: 18px 0 6px; font-size: 16px; }
+.dpgate-body h3:first-child { margin-top: 0; }
+.dpgate-body p { margin: 0 0 8px; }
+.dpgate-foot { padding: 14px 24px 20px; border-top: 1px solid var(--edge); display: grid; gap: 12px; }
+.dpgate-foot .check { font-weight: 600; font-size: 16px; align-items: flex-start; }
+.dpgate-foot .check input { width: 22px; height: 22px; flex: none; }
+.dpgate-foot .btn.yellow { min-height: 48px; padding: 0 22px; }
+@media (max-width: 640px) {
+  dialog.dpgate { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; border: 0; }
+  .dpgate-body { font-size: 16px; }
+  .dpgate-foot .row { flex-direction: column-reverse; align-items: stretch; gap: 10px; }
+  .dpgate-foot .btn.yellow { width: 100%; }
+}
+/* The DPIA page prints as a document. */
+.risk-table td, .risk-table th { vertical-align: top; }
+@media print { .dp-tabs, .no-print-dp { display: none !important; } .dpia-doc { font-size: 11pt; } .dpia-doc table { page-break-inside: auto; } .dpia-doc tr { page-break-inside: avoid; } }
+.dpgate-foot .btn.yellow:disabled { color: #000; opacity: 0.45; }

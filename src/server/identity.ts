@@ -1,4 +1,5 @@
 import "server-only";
+import { needsSecondStep } from "@/domain/access";
 import type { PoolClient } from "pg";
 import { homeFor, type Role } from "@/domain/access";
 import { passwordProblem } from "@/domain/password";
@@ -28,7 +29,8 @@ const at = (realm: Realm) => (realm === "platform" ? { logins: "platform_logins"
 const served = (realm: Realm) => { const s = process.env.SURFACE ?? "company"; return s === "all" || (realm === "platform") === (s === "platform"); };
 
 export type Account = { realm: Realm; who: string; email: string; name: string; role: Role | "platform"; /** An officer who has been asked to use an app as well. */ strict?: boolean };
-const needsCode = (a: Account) => a.role !== "officer" || a.strict === true;
+/** Every role, officers included (Cyber Essentials). Someone without an app yet is taken through setting one up at sign-in, never locked out; a passkey counts as both steps. */
+const needsCode = (a: Account) => needsSecondStep(a.role) || a.strict === true;
 /** Always on in the live system. Elsewhere it is a setting, so that tests can cover both. */
 export const codesRequired = () => process.env.REQUIRE_MFA === "1" || Boolean(process.env.K_SERVICE);
 async function accountBy(db: PoolClient, realm: Realm, by: { email: string } | { who: string }): Promise<Account | null> {
@@ -310,7 +312,9 @@ export const freshCodes = (me: Me) => mine(me, async (db, a, t) => {
   return { recovery };
 });
 export const removeApp = (me: Me) => mine(me, async (db, a, t) => {
-  if (needsCode(a)) throw new HttpError(403, "Your role has to use an authenticator app. You can replace it with another.");
+  // Without an app, a passkey is the only second step left, so one must exist first.
+  const passkeys = a.realm === "platform" ? 0 : (await db.query("select count(*)::int as n from passkeys where person_id = $1", [a.who])).rows[0].n as number;
+  if (needsCode(a) && !passkeys) throw new HttpError(403, "Every account needs a second step. Add a passkey first, or replace the app with another.");
   await db.query(`update ${t.logins} set totp_secret = null, totp_on_at = null, recovery = '{}' where ${t.who} = $1`, [a.who]);
   await record(db, a, "mfa.removed");
   await tell(db, a, "Your Vardren authenticator app was removed", `You now sign in with your password alone.`, notYou);

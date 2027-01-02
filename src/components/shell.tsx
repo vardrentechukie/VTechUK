@@ -7,6 +7,8 @@ import { whenText } from "@/domain/time";
 import { counts } from "@/server/me";
 import type { Principal } from "@/server/principal";
 import { mayManage } from "@/server/registers";
+import { noticeGate } from "@/server/data-protection";
+import { DpGate } from "./dp-gate";
 import { Parts, Rail, SideRail, SearchBox, Tabs, type Section, type Tab } from "./chrome";
 import { KeepPlace } from "./keep-place";
 import { SignOut } from "./live";
@@ -25,6 +27,7 @@ export function Frame({ sections, home, name, detail, actions, children, menu, m
 
 /** Sections by what people are doing. Only what this person can open is listed, and a section with nothing in it does not appear. */
 export async function Shell({ p, children }: { p: Principal; children: ReactNode }) {
+  const gate = await noticeGate(p);
   const n = await counts(p);
   const kinds = (group: string): Tab[] => registerKinds.filter((k) => k.group === group && k.module !== "fm" && mayManage(p, k)).map((k) => ({ href: `/office/registers/${k.id}`, label: k.plural }));
   /**
@@ -52,8 +55,8 @@ export async function Shell({ p, children }: { p: Principal; children: ReactNode
     { id: "operations", label: "Operations", tabs: folds([{ href: "/office/patrols", label: "Patrol log" }, ...kinds("Operations"), ...on(p.can("ops.manage"), { href: "/office/patrol-tags", label: "Patrol tags" }, { href: "/office/forms", label: "Forms" }), ...on(p.has("documents"), { href: "/office/documents", label: "Documents" })], ["Patrols", ["/office/patrols", "patrol_round", "checkpoint", "/office/patrol-tags"]], ["Keys and property", ["key", "property"]]) },
     { id: "facilities", label: "Facilities", tabs: on(p.can("fm.manage") && p.has("fm"), { href: "/office/fm", label: "Overview" }, { href: "/office/fm?tab=work", label: "Work orders" }, { href: "/office/fm?tab=permits", label: "Permits to work" }, { href: "/office/fm?tab=ppm", label: "Statutory maintenance" }, { href: "/office/fm?tab=assets", label: "Assets" }, { href: "/office/fm?tab=contractors", label: "Contractors and RAMS" }, { href: "/office/fm?tab=water", label: "Water hygiene" }, { href: "/office/fm?tab=asbestos", label: "Asbestos" }, { href: "/office/fm?tab=fgas", label: "F-Gas" }, { href: "/office/registers/coshh", label: "COSHH" }, { href: "/office/registers/golden-thread", label: "Golden thread" }) },
     { id: "intelligence", label: "Evidence", tabs: folds([...on(p.can("evidence.manage") && p.has("evidence"), { href: "/office/evidence", label: "Evidence" }), ...on(p.can("evidence.manage") || p.can("documents.manage"), { href: "/office/sharing", label: "Sharing" }), ...kinds("Intelligence")], ["Intelligence", ["subject", "vehicle", "exclusion"]]) },
-    { id: "settings", label: "Settings", tabs: folds(on(p.can("admin.manage"), { href: "/office/settings", label: "Settings" }, { href: "/office/incidents/types", label: "Incident types" }, { href: "/office/incidents/rules", label: "Incident rules" }, { href: "/office/settings/messaging", label: "Messaging" }, { href: "/office/setup", label: "Get started" }, { href: "/office/audit", label: "Audit trail" }), ["Incidents", ["/office/incidents/types", "/office/incidents/rules"]]) },
+    { id: "settings", label: "Settings", tabs: folds([...on(p.can("admin.manage"), { href: "/office/settings", label: "Settings" }, { href: "/office/incidents/types", label: "Incident types" }, { href: "/office/incidents/rules", label: "Incident rules" }, { href: "/office/settings/messaging", label: "Messaging" }, { href: "/office/setup", label: "Get started" }, { href: "/office/audit", label: "Audit trail" }), ...on(p.can("admin.manage") || p.can("compliance.manage") || p.can("ops.manage"), { href: "/office/settings/data-protection", label: "Data protection" })], ["Incidents", ["/office/incidents/types", "/office/incidents/rules"]]) },
   ];
-  return <Frame sections={sections.filter((s) => s.tabs.length)} home="/" search notes={n.notes} name={p.name} detail={`${roleLabel[p.role]}, ${p.organisationName}`} menu={<><a href="/office/security">Your sign-in</a><a href="/field">Open the field app</a><a href="/office/help">Help</a></>} more={live && <a className="btn soft" href="/office/records/new?type=handover">Shift handover</a>}
-    actions={<>{live && <a className="btn onbar wideonly" href="/office/records/new?type=handover">Shift handover</a>}<a className="btn yellow" href="/office/records/new?type=incident"><Plus size={17} aria-hidden />Log incident</a></>}>{p.passwordDue && <p className="note warnbox reminder no-print" role="status"><strong>You are using a temporary password.</strong> It stops working {whenText(p.passwordDue)}. <a href="/office/password">Choose your own</a></p>}{children}</Frame>;
+  return <Frame sections={sections.filter((s) => s.tabs.length)} home="/" search notes={n.notes} name={p.name} detail={`${roleLabel[p.role]}, ${p.organisationName}`} menu={<><a href="/office/security">Your sign-in</a><a href="/notice">Data protection notice</a><a href="/field">Open the field app</a><a href="/office/help">Help</a></>} more={live && <a className="btn soft" href="/office/records/new?type=handover">Shift handover</a>}
+    actions={<>{live && <a className="btn onbar wideonly" href="/office/records/new?type=handover">Shift handover</a>}<a className="btn yellow" href="/office/records/new?type=incident"><Plus size={17} aria-hidden />Log incident</a></>}>{p.passwordDue && <p className="note warnbox reminder no-print" role="status"><strong>You are using a temporary password.</strong> It stops working {whenText(p.passwordDue)}. <a href="/office/password">Choose your own</a></p>}{children}{gate && <DpGate notice={gate} to="person" dpiaHref="/notice#dpia" />}</Frame>;
 }

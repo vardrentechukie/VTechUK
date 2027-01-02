@@ -37,7 +37,7 @@ export async function principalFromCookie(cookie: string | undefined): Promise<P
         where p.active and o.status = 'active' and p.id = $1`, [claims.who])).rows[0];
     if (!person) return null;
     const caps = capabilitiesFor(person.role, person.capabilities);
-    if (codesRequired() && !claims.secondFactor && (person.role !== "officer" || person.mfa_required)) return null;
+    if (codesRequired() && !claims.secondFactor) return null; // Every role needs the second step. Older sessions without it end, and the person sets one up at sign-in.
     const wide = person.role === "administrator";
     const sites = (await db.query("select id, name from sites where active and ($1 or id = any($2::uuid[])) order by name", [wide, person.site_ids])).rows;
     return {

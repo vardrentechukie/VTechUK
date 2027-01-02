@@ -37,3 +37,9 @@ export const modules = [
 ] as const;
 export type ModuleId = (typeof modules)[number][0];
 export const homeFor = (role: Role) => (role === "officer" ? "/field" : role === "controller" ? "/control" : "/office");
+
+/**
+ * Cyber Essentials (v3.2 and v3.3) asks for a second step on every account that reaches personal information from the internet, so every
+ * role needs one, officers included. A passkey counts as both steps, which keeps clocking in quick on a phone.
+ */
+export const needsSecondStep = (_role: Role | "platform"): boolean => true;

@@ -59,3 +59,5 @@ export async function leaked(password: string, get: typeof fetch = fetch): Promi
     return r.ok && (await r.text()).split("\n").some((l) => { const [rest, n] = l.trim().split(":"); return rest === sha.slice(5) && Number(n) > 0; });
   } catch { return false; }
 }
+/** A network address as a keyed hash: it can show that two acknowledgements came from the same place, but cannot be turned back into the address. */
+export const hashAddress = (address: string) => createHmac("sha256", key("network addresses")).update(address.trim().toLowerCase()).digest("hex");

@@ -1,6 +1,8 @@
 import { cookies } from "next/headers";
 import { parse } from "@/server/action";
-import { platformActions } from "@/server/admin";
+import { platformActions as core } from "@/server/admin";
+import { platformDpActions } from "@/server/data-protection";
+const platformActions = { ...core, ...platformDpActions };
 import { HttpError } from "@/server/errors";
 import { platformAdminFromCookie, sessionCookie } from "@/server/principal";
 import { readJson, route } from "@/server/web";

@@ -16,8 +16,9 @@ const counts: Record<KeepRule, string> = {
   intelligence: `select count(*)::int as n from items where kind in ('subject', 'vehicle', 'exclusion') and updated_at < ${cutoff} and (status = 'closed' or expires_on < (${cutoff})::date)`,
   leavers: `select count(*)::int as n from items i join people p on p.id = i.person_id where i.kind in ('licence', 'training', 'right-to-work', 'screening', 'induction', 'absence', 'leave', 'availability', 'restriction', 'onboarding') and p.stage = 'left' and p.ends_on < (${cutoff})::date`,
   messages: `select count(*)::int as n from messages where created_at < ${cutoff}`,
+  fm_logs: `select ((select count(*) from work_orders where status = 'closed' and closed_at < ${cutoff}) + (select count(*) from permits_to_work where status in ('closed', 'cancelled') and coalesce(closed_at, created_at) < ${cutoff}) + (select count(*) from legionella_logs where taken_at < ${cutoff}))::int as n`,
 };
-const purge: Record<KeepRule, string> = { records: `select purge_records(${cutoff}, false, 500) as n`, restricted: `select purge_records(${cutoff}, true, 500) as n`, intelligence: `select purge_items('intelligence', ${cutoff}, 500) as n`, leavers: `select purge_items('leavers', ${cutoff}, 500) as n`, messages: `select purge_messages(${cutoff}, 5000) as n` };
+const purge: Record<KeepRule, string> = { records: `select purge_records(${cutoff}, false, 500) as n`, restricted: `select purge_records(${cutoff}, true, 500) as n`, intelligence: `select purge_items('intelligence', ${cutoff}, 500) as n`, leavers: `select purge_items('leavers', ${cutoff}, 500) as n`, messages: `select purge_messages(${cutoff}, 5000) as n`, fm_logs: `select purge_fm_logs(${cutoff}, 2000) as n` };
 export const retentionView = (p: Principal) => inTenant(p, async ({ db }) => {
   need(p, "admin.manage");
   const s = saved(p.settings), waiting: Partial<Record<KeepRule, number>> = {};
