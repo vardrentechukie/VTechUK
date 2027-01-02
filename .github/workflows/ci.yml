@@ -1,5 +1,6 @@
 name: Checks
-on: { push: { branches: [main] }, pull_request: {} }
+# Also weekly, so new advisories against unchanged code are caught.
+on: { push: { branches: [main] }, pull_request: {}, schedule: [{ cron: "17 5 * * 1" }] }
 permissions: { contents: read }
 jobs:
   checks:
@@ -20,6 +21,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm }
       - run: npm ci
+      # Cyber Essentials patching: any high or critical advisory in what ships fails the build. Fix within 14 days.
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm run typecheck
       - run: npm test
       # The owner is a plain role, as on Cloud SQL: not a superuser, and unable to bypass row level security.
