@@ -468,5 +468,9 @@ export const myPassport = (p: Principal) => inTenant(p, async ({ db }) => {
   const l = (await passportsFor(db, p, [p.id])).get(p.id);
   if (!l) return null;
   const link = (await db.query("select 1 from vetting_links where person_id = $1 and closed_at is null and expires_at > now() and submitted_at is null", [p.id])).rowCount;
-  return { status: l.passport.status, reasons: l.passport.reasons.map((r) => r.text), nextReview: l.passport.nextReview, roles: l.passport.eligibleRoles, restrictions: l.passport.restrictions, waitingOnYou: !!link };
+  // Their own passport in full, less anything only the office should see: sites they do not cover, and the content of screening.
+  const mine = new Set(p.sites.map((s) => s.id)), kinds = ["right-to-work", "licence", "training", "screening", "induction"];
+  const papers = l.facts.items.filter((i) => kinds.includes(i.kind) && i.status !== "withdrawn").map((i) => ({ kind: i.kind, title: i.title, status: i.status, expires: i.expires })).sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || (a.expires ?? "9").localeCompare(b.expires ?? "9"));
+  return { status: l.passport.status, reasons: l.passport.reasons.map((r) => r.text), nextReview: l.passport.nextReview, roles: l.passport.eligibleRoles, restrictions: l.passport.restrictions, waitingOnYou: !!link,
+    summary: l.passport.summary, deployment: l.passport.deployment, areas: l.passport.areas, sites: l.passport.sites.filter((x) => mine.has(x.id)), sia: l.passport.sia, papers, template: l.facts.template?.name ?? null };
 });

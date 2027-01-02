@@ -6,14 +6,14 @@ import { dateText, whenText } from "@/domain/time";
 import { orNotFound } from "@/server/page";
 import { signedIn } from "@/server/principal";
 import { complianceBoard } from "@/server/vetting";
-export const metadata: Metadata = { title: "Workforce passport" };
+export const metadata: Metadata = { title: "Workforce passport overview" };
 
 const order: PassportStatus[] = ["blocked", "review", "pending", "restricted", "expiring", "ready"];
 const kindName: Record<string, string> = { "right-to-work": "Right to work", licence: "SIA licence", training: "Training", screening: "Screening" };
 export default async function Passports({ searchParams }: { searchParams: Promise<{ show?: string }> }) {
   const p = await signedIn(), b = await orNotFound(complianceBoard(p)), { show } = await searchParams, list = show && show in b.lists ? (b.lists as Record<string, { id: string; name: string; summary: string; template: string | null }[]>)[show] : null;
   const maxWeek = Math.max(1, ...b.forecast.map((f) => f.count)), heatCols = [["right-to-work", "Right to work"], ["licence", "SIA"], ["screening", "Screening"], ["training", "Training"], ["restrictions", "Restrictions"]] as const;
-  return <><Head title="Workforce passport" actions={<><a className="btn soft" href="/office/passports/templates">Screening templates</a><a className="btn soft" href="/office/readiness">Working today</a></>}>Who can safely and legally work the next shift. {b.total} {b.total === 1 ? "person" : "people"} at your sites.</Head>
+  return <><Head title="Passport overview" actions={<><a className="btn soft" href="/office/people">Everyone</a><a className="btn soft" href="/office/passports/templates">Screening templates</a><a className="btn soft" href="/office/readiness">Working today</a></>}>Who can safely and legally work the next shift. {b.total} {b.total === 1 ? "person" : "people"} at your sites.</Head>
     <div className="page">
       <section className="tiles" aria-label="Everyone by status" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 }}>
         {order.map((s) => <a key={s} href={s === "ready" ? "/office/people" : `?show=${s}#list`} className={`pstatus ${passportStatuses[s].tone}`} style={{ textDecoration: "none", color: "inherit", flexDirection: "column", gap: 4 }} aria-current={show === s ? "true" : undefined}><strong style={{ fontSize: 30 }}>{b.counts[s]}</strong><span>{passportStatuses[s].label}</span></a>)}
