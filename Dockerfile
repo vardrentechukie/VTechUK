@@ -1,5 +1,5 @@
 # One image for both services (SURFACE=company or platform) and for the migration job. No settings or secrets are built in.
-FROM node:24-alpine AS build
+FROM node:26-alpine AS build
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY package.json package-lock.json ./
@@ -9,7 +9,7 @@ RUN npm run typecheck && npm test && npm run build
 # The build copies the whole project into its output. The service needs none of it.
 RUN cd .next/standalone && rm -rf src tests sql scripts public docs infra Dockerfile cloudbuild.yaml README.md tsconfig.json
 
-FROM node:24-alpine
+FROM node:26-alpine
 WORKDIR /app
 ENV NODE_ENV=production PORT=8080 HOSTNAME=0.0.0.0 NEXT_TELEMETRY_DISABLED=1
 COPY --from=build /app/.next/standalone ./
